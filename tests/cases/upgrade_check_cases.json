@@ -1,0 +1,23 @@
+{
+  "suite": "POST /api/lead kind upgrade_check validation (flywheel G06, free_check_gate.md)",
+  "description": "Each case patches the valid base payload (set / delete keys) and posts it from https://site.test. expect_status is the HTTP status; expect_lead whether ONE crm.lead is created (flow direct: at submit); expect_mail whether ONE receipt mail goes out.",
+  "base": {"kind": "upgrade_check", "email": "it@muster.example", "lang": "de", "version": "16", "edition": "community",
+           "modules_band": "1-4"},
+  "cases": [
+    {"id": "T-UPG-001", "name": "minimal valid (e-mail + version)", "set": {}, "delete": ["edition", "modules_band"], "expect_status": 200, "expect_lead": true, "expect_mail": true},
+    {"id": "T-UPG-002", "name": "full: list, company, callback + phone, info box, consent version", "set": {"modules": "sale\npurchase\nx_custom_report", "company": "Muster GmbH", "callback": true, "phone": "+49 30 1234567", "newsletter": true, "consent_version": "g06-v1", "page_url": "https://site.test/de/odoo-upgrade"}, "expect_status": 200, "expect_lead": true, "expect_mail": true},
+    {"id": "T-UPG-003", "name": "e-mail missing", "delete": ["email"], "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-004", "name": "version missing", "delete": ["version"], "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-005", "name": "version 20 (already current: no check)", "set": {"version": "20"}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-006", "name": "unknown edition", "set": {"edition": "ultimate"}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-007", "name": "unknown module band", "set": {"modules_band": "3"}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-008", "name": "module list too long", "set": {"modules": "{x8001}"}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-009", "name": "callback without phone", "set": {"callback": true}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-010", "name": "phone without callback", "set": {"phone": "+49 30 1234567"}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-011", "name": "browser-supplied days refused (computed server-side)", "set": {"days": 1}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-012", "name": "browser-supplied euros refused", "set": {"price": 999}, "expect_status": 422, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-013", "name": "honeypot filled: looks fine, nothing happens", "set": {"company_website": "http://spam.example"}, "expect_status": 200, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-014", "name": "foreign origin", "origin": "https://evil.example", "set": {}, "expect_status": 403, "expect_lead": false, "expect_mail": false},
+    {"id": "T-UPG-015", "name": "older than 13, not sure about anything", "set": {"version": "older", "edition": "unknown", "modules_band": "unknown"}, "expect_status": 200, "expect_lead": true, "expect_mail": true}
+  ]
+}
