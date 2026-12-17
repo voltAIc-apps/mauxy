@@ -288,9 +288,30 @@ def _site_fallback(site_name: str) -> Optional[str]:
 routing.FALLBACK = _site_fallback  # the do-not-contact gate always checks the site's fallback sink
 
 
+# A3 (security tracker 17.12.2026): browsers no longer carry a site key. A request WITHOUT an
+# Authorization header is accepted from an Origin that is registered for a site (brand profile
+# `origins`, admin PUT /api/admin/brands/{site}); the site comes from that mapping, exactly like
+# CTA leads and the Selbst-Check. Keys stay for server-to-server callers and are now secret. A
+# wrong key is still 401 (no fallback). The protection on the browser path is what it always was:
+# CORS, the quiz, rate limits and the double opt-in. BROWSER_ORIGIN_AUTH=false restores key-only.
+BROWSER_ORIGIN_AUTH = os.environ.get("BROWSER_ORIGIN_AUTH", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _site_for_origin(request: Request) -> Optional[dict]:
+    """Site record of a keyless browser request from its registered Origin (no default site)."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/").lower()
+    name = brand._ORIGINS.get(origin) if origin else None
+    if not name:
+        return None
+    return next((s for s in _SITES_BY_KEY.values() if s["site"] == name), None)
+
+
 def _site_for_request(request: Request) -> Optional[dict]:
-    """Calling site from its Bearer key (constant-time compare against every key), or None."""
+    """Calling site from its Bearer key (constant-time compare against every key); without any
+    Authorization header from a registered browser Origin (A3); else None."""
     header = request.headers.get("authorization", "")
+    if not header:
+        return _site_for_origin(request) if BROWSER_ORIGIN_AUTH else None
     if not header.startswith("Bearer "):
         return None
     presented = header[len("Bearer "):]
