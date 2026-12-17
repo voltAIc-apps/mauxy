@@ -2,7 +2,7 @@
 Generic website CTA endpoint (flywheel SPEC-021): one double opt-in flow for every simplify-erp.de
 call to action that ends as a crm.lead in erp.wapsol.
 
-  POST /api/lead                 {kind: contact | inquiry | webinar | checkout | selfcheck, ...}
+  POST /api/lead                 {kind: contact | inquiry | webinar | checkout | upgrade_check | selfcheck, ...}
                                  Per-kind schema (extra fields refused, lengths limited), honeypot
                                  company_website, Origin allowlist. kind selfcheck = alias of
                                  POST /api/selfcheck (selfcheck_api.py). Immediate uniform
@@ -16,6 +16,9 @@ call to action that ends as a crm.lead in erp.wapsol.
                                  (lead_sync): crm.lead + newsletter if ticked.
                                  303 to {LEAD_WEBSITE_URL}/{lang}/anfrage/bestaetigt?art=<kind>
                                  (misconfigured: /{lang}/anfrage/fehler).
+                                 kind upgrade_check with UPGRADE_CHECK_FLOW=direct (default): no DOI
+                                 for the lead -- created at submit, ONE receipt mail; a ticked info
+                                 box gets its own DOI link in that mail (upgrade_check.py).
   GET  /api/lead/submissions     admin (Bearer ADMIN_API_KEY): submissions + CRM state.
   POST /api/lead/sync/{id}/retry admin: re-queue a failed CRM delivery.
 
@@ -46,7 +49,7 @@ import aiosqlite
 from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator, model_validator
 
 import brand
 import confirm_page
@@ -55,6 +58,7 @@ import lead_sync
 import mailer
 import routing
 import selfcheck_api
+import upgrade_check
 
 logger = logging.getLogger("mauxy.leads")
 
@@ -76,7 +80,7 @@ if not LEAD_ALLOWED_ORIGINS:
 # Own salt: newsletter / self-check tokens can never confirm a lead (and vice versa).
 _signer = URLSafeTimedSerializer(CONFIRM_TOKEN_SECRET, salt="mauxy-lead-confirm") if CONFIRM_TOKEN_SECRET else None
 PENDING = {"status": "pending_confirmation"}
-KINDS = ("contact", "inquiry", "webinar", "checkout")
+KINDS = ("contact", "inquiry", "webinar", "checkout", "upgrade_check")
 
 
 def _now() -> datetime:
@@ -186,11 +190,39 @@ class CheckoutLead(_Named):
     terms: Literal[True]
 
 
+class UpgradeCheckLead(_Base):
+    """Kostenlose Upgrade-Prüfung (G06). Only the e-mail is required; the step-1 picks are
+    enumerations, the days are computed server-side (upgrade_check.days). newsletter = the optional
+    info box (C-M), callback + phone = C-P."""
+    kind: Literal["upgrade_check"]
+    version: upgrade_check.Version
+    edition: upgrade_check.Edition = "unknown"
+    modules_band: upgrade_check.ModuleBand = "unknown"
+    modules: Optional[Text(8000)] = None
+    company: Optional[Line(160)] = None
+    callback: bool = False
+    phone: Optional[Phone] = None
+    consent_version: Optional[Slug] = None
+
+    @field_validator("phone")
+    @classmethod
+    def _phone_only_with_callback(cls, v, info):
+        if v and not info.data.get("callback"):
+            raise ValueError("phone only with callback")
+        return v
+
+    @model_validator(mode="after")
+    def _callback_needs_phone(self):
+        if self.callback and not self.phone:
+            raise ValueError("callback needs a phone number")
+        return self
+
+
 class SelfCheckLead(selfcheck_api.SelfCheckRequest):
     kind: Literal["selfcheck"]
 
 
-LeadRequest = Annotated[Union[ContactLead, InquiryLead, WebinarLead, CheckoutLead, SelfCheckLead], Field(discriminator="kind")]
+LeadRequest = Annotated[Union[ContactLead, InquiryLead, WebinarLead, CheckoutLead, UpgradeCheckLead, SelfCheckLead], Field(discriminator="kind")]
 
 
 # --------------------------------------------------------------------------- storage
@@ -213,6 +245,7 @@ KIND_LABEL = {
     "inquiry": {"de": "eine Anfrage zu einer App bzw. einem Modul", "en": "an inquiry about an app or module"},
     "webinar": {"de": "eine Webinar-Anmeldung", "en": "a webinar registration"},
     "checkout": {"de": "eine Bestellung im Shop", "en": "an order in the shop"},
+    "upgrade_check": {"de": "eine Anfrage zur kostenlosen Upgrade-Prüfung", "en": "a request for the free upgrade check"},
 }
 # {site} = the site's website name (brand.label), {footer} = its mail footer (simplify-erp seed:
 # "Ashant Chalasani / Simplify-ERP, wapsol GmbH / imprint", i.e. the text of before 0006)
@@ -261,6 +294,11 @@ def lead_for(row, ref: str) -> dict:
         title = f"Website: Webinar {d['webinar_title']} {date[:10]} – {who}"
         head = f"Webinar registration: “{d['webinar_title']}” ({d['webinar_id']}), date {date}"
         body = []
+    elif kind == "upgrade_check":
+        direct = d.get("_flow") == "direct"
+        nl_state = ("requested, own double opt-in pending" if d.get("_nl_requested") else "no") if direct \
+            else ("yes (confirmed)" if row["newsletter"] else "no")
+        title, head, body = upgrade_check.lead_parts(d, row["email"], newsletter_state=nl_state)
     else:  # checkout
         title = f"Website: Order {d['product_title']} – {who}"
         head = f"Order in the website shop, order reference {d['order_ref']} (as submitted on the website, prices unchecked)"
@@ -275,23 +313,32 @@ def lead_for(row, ref: str) -> dict:
         body += [f"Net total per website: {_eur(d['price_net'])}",
                  f"Billing address: {b['street']}, {b['postal_code']} {b['city']}, {b['country']}",
                  f"VAT ID: {d.get('vat_id') or '-'}", "Terms accepted: yes"]
-    lines = [f"{head}. Confirmed by double opt-in on {_fmt_date(row['confirmed_at'])} (language {row['lang']}).", ""]
+    how = ("Submitted (flow direct, no confirmation click; quote requested, Art. 6 (1) b GDPR)"
+           if d.get("_flow") == "direct" else "Confirmed by double opt-in")
+    lines = [f"{head}. {how} on {_fmt_date(row['confirmed_at'])} (language {row['lang']}).", ""]
     sal = selfcheck_api.resolve_salutation(d.get("salutation"), d.get("name")) if d.get("name") or "salutation" in d else None
     if sal is not None:  # stated by the form, else guessed from the name (owner 2026-11-10)
         lines.append(f"Salutation: {selfcheck_api.salutation_label(sal)}")
     for label, key in (("Name", "name"), ("Company", "company"), ("Phone", "phone")):
         if d.get(key):
             lines.append(f"{label}: {d[key]}")
-    lines += [f"E-mail: {row['email']}", f"Newsletter: {'yes (confirmed)' if row['newsletter'] else 'no'}"]
+    lines.append(f"E-mail: {row['email']}")
+    if kind != "upgrade_check":  # its own C-M line in the body
+        lines.append(f"Newsletter: {'yes (confirmed)' if row['newsletter'] else 'no'}")
     if row["page_url"]:
         lines.append(f"Page: {row['page_url']}")
     if body:
         lines += [""] + body
     site = brand.lead_site(row["site"])
-    lines += ["", f"Source: {brand.label(site, LEAD_WEBSITE_URL)} / Website / campaign {kind}", f"Reference: {ref}"]
-    return {"ref": ref, "kind": kind, "campaign": kind, "title": title[:200], "email": row["email"],
+    utm: dict = {}
+    campaign = kind
+    if kind == "upgrade_check":  # spec G06 §2: own source per site, campaign of the gate (win over routing)
+        campaign = upgrade_check.CAMPAIGN
+        utm = {"utm_source": upgrade_check.utm_source(site), "utm_campaign": campaign}
+    lines += ["", f"Source: {brand.label(site, LEAD_WEBSITE_URL)} / Website / campaign {campaign}", f"Reference: {ref}"]
+    return {"ref": ref, "kind": kind, "campaign": campaign, "title": title[:200], "email": row["email"],
             "contact_name": d.get("name"), "salutation": sal, "partner_name": d.get("company"), "phone": d.get("phone"),
-            "lang": row["lang"], "description": "\n".join(lines)}
+            "lang": row["lang"], "description": "\n".join(lines), **utm}
 
 
 async def finish(db: aiosqlite.Connection, sync: dict, outcome: str) -> None:
@@ -328,7 +375,9 @@ def _redirect(lang: str, ok: bool, kind: str = "", status: int = 302, site: Opti
 
 
 async def _pending(db: aiosqlite.Connection, token: Optional[str]):
-    """Read-only token check (own salt, max_age, pending row, SHA-256 constant time). Row or None."""
+    """Read-only token check (own salt, max_age, pending row, SHA-256 constant time). Row or None.
+    A token with "n": 1 is the info-box DOI of a direct upgrade check: its row is already
+    'confirmed' (the lead exists), the token adds the newsletter list only."""
     if not _signer or not token or len(token) > 1000:
         return None
     try:
@@ -340,9 +389,20 @@ async def _pending(db: aiosqlite.Connection, token: Optional[str]):
         return None
     async with db.execute("SELECT * FROM lead_submission WHERE id = ?", (lid,)) as cur:
         row = await cur.fetchone()
-    if row is None or row["status"] != "pending" or not row["token_hash"] or not hmac.compare_digest(row["token_hash"], _hash(token)):
+    want = ("confirmed", "upgrade_check") if data.get("n") == 1 else ("pending", None)
+    if row is None or row["status"] != want[0] or (want[1] and row["kind"] != want[1]):
+        return None
+    if not row["token_hash"] or not hmac.compare_digest(row["token_hash"], _hash(token)):
         return None
     return row
+
+
+def _nl_only(token: str) -> bool:
+    try:
+        data = _signer.loads(token, max_age=CONFIRM_TOKEN_MAX_AGE)
+    except (SignatureExpired, BadSignature):
+        return False
+    return isinstance(data, dict) and data.get("n") == 1
 
 
 async def _submit_job(db: aiosqlite.Connection, payload, site: str) -> None:
@@ -352,6 +412,9 @@ async def _submit_job(db: aiosqlite.Connection, payload, site: str) -> None:
     since = _iso(_now() - timedelta(hours=24))
     data = payload.model_dump(mode="json", exclude={"email", "lang", "newsletter", "page_url", "company_website", "kind"},
                               exclude_none=True)
+    if payload.kind == "upgrade_check" and upgrade_check.flow() == "direct":
+        await _direct_job(db, payload, site, email, since, data)
+        return
     # cap + insert in ONE statement (atomic, no COUNT-then-INSERT race; security review 2026-11-09)
     cur = await db.execute(
         "INSERT INTO lead_submission (kind, created_at, email, lang, newsletter, page_url, data, site) "
@@ -375,6 +438,72 @@ async def _submit_job(db: aiosqlite.Connection, payload, site: str) -> None:
         logger.error("LEAD_DOI_MAIL_FAILED id=%s", lid)
         return
     logger.info("LEAD_PENDING id=%s kind=%s newsletter=%s", lid, payload.kind, payload.newsletter)
+
+
+async def _direct_job(db: aiosqlite.Connection, payload, site: str, email: str, since: str, data: dict) -> None:
+    """Upgrade check, flow direct: store as confirmed, create the lead now, ONE receipt mail (with the
+    info-box DOI link when ticked). Same per-address cap as the DOI flow."""
+    data = {**data, "_flow": "direct", "_nl_requested": bool(payload.newsletter)}
+    created = _now()
+    cur = await db.execute(
+        "INSERT INTO lead_submission (kind, created_at, email, lang, newsletter, page_url, data, site, status, confirmed_at) "
+        "SELECT ?, ?, ?, ?, 0, ?, ?, ?, 'confirmed', ? "
+        "WHERE (SELECT COUNT(*) FROM lead_submission WHERE email = ? AND created_at >= ?) < ?",
+        (payload.kind, _iso(created), email, payload.lang, payload.page_url, json.dumps(data, ensure_ascii=False), site,
+         _iso(created), email, since, MAX_PENDING_PER_EMAIL))
+    if cur.rowcount != 1:
+        await db.commit()
+        logger.info("LEAD_THROTTLED kind=%s", payload.kind)
+        return
+    lid = cur.lastrowid
+    link = None
+    if payload.newsletter:
+        token = _signer.dumps({"l": lid, "b": site, "n": 1})
+        await db.execute("UPDATE lead_submission SET token_hash = ? WHERE id = ?", (_hash(token), lid))
+        link = f"{PUBLIC_BASE_URL}/api/lead/confirm?token={token}"
+    await db.commit()
+    async with db.execute("SELECT * FROM lead_submission WHERE id = ?", (lid,)) as c:
+        row = await c.fetchone()
+    lead = lead_for(row, lead_sync.new_ref())
+    await route_confirmed(db, origin="lead", origin_id=lid, site=site, action="lead", lead=lead,
+                          subscribe={"email": email, "lang": payload.lang, "source": "lead-upgrade_check", "lists": []},
+                          data={"ref": lead["ref"], "kind": payload.kind, "email": email, "lang": payload.lang,
+                                "name": None, "salutation": None, "company": data.get("company"), "phone": data.get("phone"),
+                                "newsletter": False, "page_url": payload.page_url or ""})
+    subject, body = upgrade_check.receipt_mail(
+        site_label=brand.label(site, LEAD_WEBSITE_URL), footer=brand.footer(site, payload.lang), lang=payload.lang, d=data,
+        submitted=created, nl_link=link, nl_hours=CONFIRM_TOKEN_MAX_AGE // 3600)
+    # audience doi: the address is not confirmed; server-side text only (no pasted list, no name)
+    if not await mailer.send(email, subject, body, audience="doi", key=f"lead-receipt-{lid}", sender=brand.sender(site)):
+        logger.error("LEAD_RECEIPT_MAIL_FAILED id=%s", lid)  # the lead exists; the reviewer answers anyway
+    logger.info("LEAD_DIRECT id=%s kind=%s info_box=%s site=%s", lid, payload.kind, payload.newsletter, site)
+
+
+async def _confirm_newsletter(db: aiosqlite.Connection, row, token: str):
+    """Info-box DOI of a direct upgrade check: burn the token, add the newsletter list only."""
+    cur = await db.execute("UPDATE lead_submission SET newsletter = 1, token_hash = NULL "
+                           "WHERE id = ? AND status = 'confirmed' AND token_hash = ?", (row["id"], _hash(token)))
+    claimed = cur.rowcount == 1
+    await db.commit()
+    site = brand.lead_site(row["site"])
+    if not claimed:
+        return confirm_page.neutral(brand=brand.get(site))
+    sub = {"email": row["email"], "lang": row["lang"], "source": "lead-upgrade_check", "page_url": row["page_url"] or "",
+           "name": None, "company": json.loads(row["data"]).get("company"), "lists": ["newsletter"]}
+    lists = sub["lists"]
+    if await routing.opted_out(db, site, row["email"]):
+        logger.info("LEAD_LISTS_DNC_SKIP origin=lead-nl id=%s", row["id"])
+        lists = []
+    if "newsletter" in lists and (nl_to := routing.targets(site, "subscribe")):
+        lists = []
+        await routing.fan_out(db, site=site, action="subscribe", event_ref=f"lead-nl:{row['id']}", to=nl_to, data={
+            "email": sub["email"], "locale": sub["lang"], "source": sub["source"], "page_url": sub["page_url"],
+            "name": None, "company": sub["company"], "lists": ["newsletter"]})
+    if lists:
+        await lead_sync.enqueue(db, origin="lead-nl", origin_id=row["id"], lead=None, subscribe={**sub, "lists": lists},
+                                target=routing.crm_target(site, "lead"))
+    logger.info("LEAD_INFO_BOX_CONFIRMED id=%s site=%s", row["id"], site)
+    return _redirect(row["lang"], True, "upgrade_check_info", status=303, site=site)
 
 
 def doi_mail(site: str, lang: str, *, kind: str, newsletter: bool, link: str) -> tuple[str, str]:
@@ -441,8 +570,9 @@ def build_router(*, limiter, admin_ok: Callable[[Request], bool]) -> APIRouter:
         if row is None:
             return confirm_page.neutral(brand=brand.get(confirm_page.token_site(_signer, token)))
         site = brand.lead_site(row["site"])
+        kind = "upgrade_check_info" if row["status"] == "confirmed" else row["kind"]
         return confirm_page.render("lead", row["lang"], "/api/lead/confirm", token,
-                                   [_target(site, row["lang"], True, row["kind"]), _target(site, row["lang"], False)],
+                                   [_target(site, row["lang"], True, kind), _target(site, row["lang"], False)],
                                    brand=brand.get(site))
 
     @router.post("/api/lead/confirm")
@@ -460,6 +590,8 @@ def build_router(*, limiter, admin_ok: Callable[[Request], bool]) -> APIRouter:
         row = await _pending(db, token)
         if row is None:
             return confirm_page.neutral(brand=brand.get(confirm_page.token_site(_signer, token)))
+        if row["status"] == "confirmed" and _nl_only(token):
+            return await _confirm_newsletter(db, row, token)
         lid = row["id"]
         # burn first, conditionally: a parallel second POST finds no pending row (rowcount 0)
         cur = await db.execute("UPDATE lead_submission SET status = 'confirmed', confirmed_at = ?, token_hash = NULL "
@@ -486,7 +618,7 @@ def build_router(*, limiter, admin_ok: Callable[[Request], bool]) -> APIRouter:
 
     @router.get("/api/lead/submissions")
     async def lead_submissions(request: Request, status: Literal["pending", "confirmed"] = Query("confirmed"),
-                               kind: Optional[Literal["contact", "inquiry", "webinar", "checkout"]] = Query(None),
+                               kind: Optional[Literal["contact", "inquiry", "webinar", "checkout", "upgrade_check"]] = Query(None),
                                limit: int = Query(100, ge=1, le=500)):
         if not admin_ok(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)

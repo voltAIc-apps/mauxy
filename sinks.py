@@ -219,9 +219,10 @@ class OdooLeadSink:
             vals["team_id"] = team_id
         if tag_ids:
             vals["tag_ids"] = [[6, 0, list(tag_ids)]]
-        for field, model, name in (("source_id", "utm.source", o.get("utm_source") or self.utm_source),
-                                   ("medium_id", "utm.medium", o.get("utm_medium") or self.utm_medium),
-                                   ("campaign_id", "utm.campaign", o.get("utm_campaign") or lead["campaign"])):
+        # lead-level UTM (e.g. upgrade_check: source per site, campaign of the gate) wins over routing
+        for field, model, name in (("source_id", "utm.source", lead.get("utm_source") or o.get("utm_source") or self.utm_source),
+                                   ("medium_id", "utm.medium", lead.get("utm_medium") or o.get("utm_medium") or self.utm_medium),
+                                   ("campaign_id", "utm.campaign", lead.get("utm_campaign") or o.get("utm_campaign") or lead["campaign"])):
             rid = await self._utm_id(model, name)
             if rid:
                 vals[field] = rid

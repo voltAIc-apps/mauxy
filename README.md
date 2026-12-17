@@ -542,7 +542,7 @@ refreshed with `python scripts/sync_selfcheck.py --mauxy <this repo>` in flywhee
 
 ## CTA leads (flywheel SPEC-021)
 
-`POST /api/lead` with `kind` = `contact` | `inquiry` | `webinar` | `checkout` | `selfcheck`
+`POST /api/lead` with `kind` = `contact` | `inquiry` | `webinar` | `checkout` | `upgrade_check` | `selfcheck`
 (selfcheck = alias of `POST /api/selfcheck`). Per-kind schema, extra fields refused, lengths
 limited, no control characters; honeypot `company_website`; Origin must be in
 `LEAD_ALLOWED_ORIGINS`; `newsletter: true` = the ticked newsletter box, confirmed by the same DOI.
@@ -553,6 +553,7 @@ limited, no control characters; honeypot `company_website`; Origin must be in
 | inquiry | email, lang, subject_id, subject_title, subject_type (app/page/webinar/card/offer) | name, company, phone, message (<= 2000) |
 | webinar | email, lang, name, company, webinar_id, webinar_title, date (ISO with zone, -1 d .. +2 y) | newsletter, page_url |
 | checkout | email, lang, name, company, product_id, product_title, price_net, order_ref `ORD-...`, billing {street, postal_code, city, country ISO-2}, terms: true | phone, bundle, technology, services[<=20], vat_id, currency EUR |
+| upgrade_check | email, lang, version (13..19 / older / unknown) | edition (community/enterprise/unknown), modules_band (0 / 1-4 / 5-9 / 10-19 / 20+ / unknown), modules (<= 8000), company, callback + phone (both or neither), newsletter (info box), consent_version, page_url |
 
 Flow: immediate `200 {"status":"pending_confirmation"}`; storage + ONE DOI mail (server-side text
 only) run as a job; throttle `MAX_PENDING_PER_EMAIL` / 24 h, silent, atomic. The mail link
@@ -647,6 +648,33 @@ Deploy order: mauxy first (new endpoints, Odoo sinks), then the website.
 - Scale: one replica, deployment strategy `Recreate` (SQLite on ONE RWO Longhorn volume,
   in-process outbox; a rolling surge pod could not mount the volume). More replicas need a shared DB
   and a leader for the outbox.
+
+
+### Kostenlose Upgrade-Prüfung (`upgrade_check`, flywheel G06)
+
+`upgrade_check.py`. Days computed server-side (rule 1 + 0.5 x (19 - version), target Odoo 20; browser
+values refused), no euros. Switch `UPGRADE_CHECK_FLOW`:
+- `direct` (default, spec recommendation, owner decision pending): crm.lead at submit (Art. 6 (1) b GDPR,
+  quote requested), ONE receipt mail (server-side text only, due time in working hours). A ticked info
+  box gets its own DOI link in that mail; the click adds only the newsletter list (redirect
+  `art=upgrade_check_info`). Same per-address cap.
+- `doi`: like every other kind (DOI first, lead + newsletter after the click, `art=upgrade_check`).
+
+Lead: title `[★ ]Website: Upgrade check v16→v20 CE – <company or domain>` (★ = version <= 17, >= 5 own
+modules or callback), English description with honest fit, hot signal, C-M / C-P, consent version,
+line `upg`, gate `g06`, the pasted list. Standard fields only (no `x_` fields before the CRM write list
+is approved). UTM: source per site, campaign `UPGRADE_CHECK_CAMPAIGN`; the records must exist in
+erp.wapsol (missing = left out).
+
+| Variable | Purpose |
+|---|---|
+| `UPGRADE_CHECK_FLOW` | `direct` (default) or `doi` |
+| `UPGRADE_CHECK_CAMPAIGN` | utm.campaign name, default `g06-upgrade-2027q1` |
+| `UPGRADE_CHECK_UTM_SOURCES` | `site=source,...`, default `simplify-erp=free-check`; unmapped site -> `free-check-<site>` |
+| `UPGRADE_CHECK_SLA_HOURS`, `UPGRADE_CHECK_HOLIDAYS` | 24; ISO dates skipped by the Mon-Fri clock |
+
+runludo.com: add `https://runludo.com` to `LEAD_ALLOWED_ORIGINS` and map it in `site_origin` (site `ludo`)
+so the source becomes `free-check-runludo` and the mail carries the LUDO brand.
 
 ## LinkedIn login (website visitors, sign-in only)
 
