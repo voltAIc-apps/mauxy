@@ -555,6 +555,15 @@ limited, no control characters; honeypot `company_website`; Origin must be in
 | checkout | email, lang, name, company, product_id, product_title, price_net, order_ref `ORD-...`, billing {street, postal_code, city, country ISO-2}, terms: true | phone, bundle, technology, services[<=20], vat_id, currency EUR |
 | upgrade_check | email, lang, version (13..19 / older / unknown) | edition (community/enterprise/unknown), modules_band (0 / 1-4 / 5-9 / 10-19 / 20+ / unknown), modules (<= 8000), company, callback + phone (both or neither), newsletter (info box), consent_version, page_url |
 
+Every kind (incl. `selfcheck`) also takes the optional visitor attribution (`attribution.py`):
+`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content` (each <= 100 characters, single
+line) and `referrer_host` (host name only, never a full URL). The website sends the first-touch
+values of the visit (kept in memory, no cookie). mauxy writes them as one `Attribution:` line into
+the crm.lead description and maps source / medium / campaign to EXISTING utm.* records, per field
+in this order: gate (e.g. upgrade_check) > visitor > routed target > env default; the first name
+that exists in Odoo wins. Selbst-Check stores them in `selfcheck_submission.attribution`
+(db-patch 0013).
+
 Flow: immediate `200 {"status":"pending_confirmation"}`; storage + ONE DOI mail (server-side text
 only) run as a job; throttle `MAX_PENDING_PER_EMAIL` / 24 h, silent, atomic. The mail link
 `GET /api/lead/confirm?token=` only shows the confirmation page; the click `POST /api/lead/confirm`

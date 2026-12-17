@@ -58,6 +58,7 @@ import lead_sync
 import mailer
 import routing
 import selfcheck_api
+import attribution
 import upgrade_check
 
 logger = logging.getLogger("mauxy.leads")
@@ -105,7 +106,7 @@ Slug = Annotated[str, StringConstraints(min_length=1, max_length=80, pattern=r"^
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=40, pattern=r"^[0-9+()/. -]+$")]
 
 
-class _Base(BaseModel):
+class _Base(attribution.Fields):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
     lang: Literal["de", "en"]
@@ -327,6 +328,9 @@ def lead_for(row, ref: str) -> dict:
         lines.append(f"Newsletter: {'yes (confirmed)' if row['newsletter'] else 'no'}")
     if row["page_url"]:
         lines.append(f"Page: {row['page_url']}")
+    attr = attribution.of(d)
+    if attribution.line(attr):
+        lines.append(attribution.line(attr))
     if body:
         lines += [""] + body
     site = brand.lead_site(row["site"])
@@ -338,7 +342,7 @@ def lead_for(row, ref: str) -> dict:
     lines += ["", f"Source: {brand.label(site, LEAD_WEBSITE_URL)} / Website / campaign {campaign}", f"Reference: {ref}"]
     return {"ref": ref, "kind": kind, "campaign": campaign, "title": title[:200], "email": row["email"],
             "contact_name": d.get("name"), "salutation": sal, "partner_name": d.get("company"), "phone": d.get("phone"),
-            "lang": row["lang"], "description": "\n".join(lines), **utm}
+            "lang": row["lang"], "description": "\n".join(lines), "visitor_utm": attribution.visitor_utm(attr), **utm}
 
 
 async def finish(db: aiosqlite.Connection, sync: dict, outcome: str) -> None:

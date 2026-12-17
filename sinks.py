@@ -219,13 +219,17 @@ class OdooLeadSink:
             vals["team_id"] = team_id
         if tag_ids:
             vals["tag_ids"] = [[6, 0, list(tag_ids)]]
-        # lead-level UTM (e.g. upgrade_check: source per site, campaign of the gate) wins over routing
-        for field, model, name in (("source_id", "utm.source", lead.get("utm_source") or o.get("utm_source") or self.utm_source),
-                                   ("medium_id", "utm.medium", lead.get("utm_medium") or o.get("utm_medium") or self.utm_medium),
-                                   ("campaign_id", "utm.campaign", lead.get("utm_campaign") or o.get("utm_campaign") or lead["campaign"])):
-            rid = await self._utm_id(model, name)
-            if rid:
-                vals[field] = rid
+        # per field: gate (lead-level utm_*, e.g. upgrade_check) > visitor (attribution.py) > routing > env;
+        # the first name that exists as a utm.* record wins (the bot cannot create UTM records)
+        v = lead.get("visitor_utm") or {}
+        for field, model, key, default in (("source_id", "utm.source", "utm_source", self.utm_source),
+                                           ("medium_id", "utm.medium", "utm_medium", self.utm_medium),
+                                           ("campaign_id", "utm.campaign", "utm_campaign", lead["campaign"])):
+            for name in dict.fromkeys(n for n in (lead.get(key), v.get(key), o.get(key), default) if n):
+                rid = await self._utm_id(model, name)
+                if rid:
+                    vals[field] = rid
+                    break
         tid = await self.title_id(lead.get("salutation"))
         if tid:  # lead-only field (no inverse onto a linked partner), so set in both branches below
             vals["title"] = tid

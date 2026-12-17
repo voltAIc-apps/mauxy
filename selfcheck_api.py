@@ -62,6 +62,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
+import attribution
 import brand
 import confirm_page
 import jobs
@@ -302,7 +303,7 @@ class StayInputs(BaseModel):
     office_seats: Optional[int] = Field(default=None, ge=0, le=_MS_LIMIT["office_seats"], strict=True)
 
 
-class SelfCheckRequest(BaseModel):
+class SelfCheckRequest(attribution.Fields):
     model_config = ConfigDict(extra="forbid")
 
     email: EmailStr
@@ -572,9 +573,13 @@ def lead_for(row, ref: str) -> Optional[dict]:
     if picked:
         lines.insert(3, "Systems: " + " + ".join(picked))  # full list (title shows only the first)
     label = brand.label(_row_site(row), SELFCHECK_WEBSITE_URL)
+    attr = json.loads(row["attribution"]) if "attribution" in row.keys() and row["attribution"] else {}
+    if attribution.line(attr):
+        lines.append(attribution.line(attr))
     desc = _body(row, lines) + f"\n\nSource: {label} / Website / campaign selfcheck\nReference: {ref}"
     return {"ref": ref, "kind": "selfcheck", "campaign": "selfcheck", "title": title, "email": row["email"],
-            "contact_name": row["name"], "salutation": row["salutation"], "partner_name": row["company"], "phone": row["phone"], "lang": row["lang"], "description": desc}
+            "contact_name": row["name"], "salutation": row["salutation"], "partner_name": row["company"], "phone": row["phone"], "lang": row["lang"],
+            "description": desc, "visitor_utm": attribution.visitor_utm(attr)}
 
 
 async def finish(db: aiosqlite.Connection, sync: dict, outcome: str) -> None:
@@ -664,12 +669,14 @@ async def _submit_job(db: aiosqlite.Connection, payload: "SelfCheckRequest", cle
     # cap + insert in ONE statement (atomic, no COUNT-then-INSERT race; security review 2026-11-09)
     cur = await db.execute(
         "INSERT INTO selfcheck_submission (created_at, email, lang, picks, answers, stay, rules_version, complete, company, "
-        "site, name, phone, salutation) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+        "site, name, phone, salutation, attribution) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
         "WHERE (SELECT COUNT(*) FROM selfcheck_submission WHERE email = ? AND created_at >= ?) < ?",
         (_iso(_now()), email, payload.lang, json.dumps(payload.picks), json.dumps(clean, ensure_ascii=False),
          json.dumps(stay) if stay else None, payload.rules_version, int(prog["complete"]),
          " ".join(payload.company.split()) if payload.company else None, site, payload.name, payload.phone,
-         resolve_salutation(payload.salutation, payload.name), email, since, MAX_PENDING_PER_EMAIL),
+         resolve_salutation(payload.salutation, payload.name),
+         json.dumps(attribution.of(payload.model_dump()), ensure_ascii=False) if attribution.of(payload.model_dump()) else None,
+         email, since, MAX_PENDING_PER_EMAIL),
     )
     if cur.rowcount != 1:
         await db.commit()  # end the (empty) implicit transaction
