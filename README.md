@@ -14,6 +14,10 @@ Guards in front of every newsletter (un)subscribe (upstream "newsletter authorit
    `segment`, quiz `topic` and **policy**, held in SQLite (`sites`, seeded from `MAUXY_SITES`,
    admin CRUD). Sent over HTTPS (TLS = the MITM defence). Segment and sink come from the key,
    never from the body. No key -> `401`, for every site (no unauthenticated path).
+   **Browsers send no key (A3, 17.12.2026).** A request without an `Authorization` header is
+   accepted from an Origin registered for a site (brand `origins`); the site comes from that
+   mapping. Keys are for server-to-server callers only and must stay secret. A wrong key is
+   still `401`; `BROWSER_ORIGIN_AUTH=false` switches back to key-only.
 2. **Bot-defence quiz** — `GET /api/challenge`, send back `challenge` + `answer`. Wrong / expired /
    other site's topic -> `409`. Honeypot `company_website` silently drops bots.
 
