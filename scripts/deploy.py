@@ -71,6 +71,9 @@ KNOWN_VARS = [
         # per-site brand + routing (db-patches/0006); webhook secrets: WEBHOOK_SECRET_<REF> (pattern below)
         "DEFAULT_SITE", "BRAND_LOGO_MAX_BYTES", "MAIL_SENDER_DOMAINS", "WEBHOOK_ALLOWED_HOSTS", "WEBHOOK_TIMEOUT",
         "OPTOUT_RESIGNUP_DAYS",
+        # Abmeldung aus Mautic-Mailings (mautic_optout.py) + Mautic OAuth2 client credentials
+        "MAUTIC_CLIENT_ID", "MAUTIC_CLIENT_SECRET", "MAUTIC_OPTOUT_SECRET", "MAUTIC_OPTOUT_FIELD",
+        "MAUTIC_OPTOUT_SITE", "MAUTIC_OPTOUT_ODOO", "MAUTIC_OPTOUT_MAILTO", "MAUTIC_OPTOUT_RATE_LIMIT",
     )),
 ]
 # One secret per webhook target (routing.py secret_ref -> WEBHOOK_SECRET_<REF>): any number, synced too.

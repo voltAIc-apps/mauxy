@@ -163,6 +163,11 @@ that DNS for `DEPLOY_DOMAIN` points at the ingress.
 | `MAUTIC_BASE_URL` | Mautic instance URL | *(required)* |
 | `MAUTIC_USERNAME` | Mautic API basic-auth user | *(required)* |
 | `MAUTIC_PASSWORD` | Mautic API basic-auth password | *(required)* |
+| `MAUTIC_CLIENT_ID` / `MAUTIC_CLIENT_SECRET` | Mautic 7 API credential (OAuth2 client credentials); replaces basic auth when both are set | *(basic auth)* |
+| `MAUTIC_OPTOUT_SECRET` | HMAC secret of the Mautic opt-out tokens (`mautic_optout.py`); unset = `/unsubscribe` answers "invalid" / 503 | *(off)* |
+| `MAUTIC_OPTOUT_FIELD` / `MAUTIC_OPTOUT_SITE` | Mautic contact field holding the token / site name of mauxy's opt-out record | `mauxy_optout_token` / `mautic` |
+| `MAUTIC_OPTOUT_ODOO` | Odoo step of a Mautic opt-out: `off` or `blacklist` (mail.blacklist for an existing partner / lead only) | `off` |
+| `MAUTIC_OPTOUT_MAILTO` / `MAUTIC_OPTOUT_RATE_LIMIT` | mailto address in `List-Unsubscribe` (snippet) / per-IP limit of `/unsubscribe` | *(none)* / `120/minute` |
 | `MAUTIC_VERSION` | Target Mautic version (manual); seeds the `mautic_instance` row, shown in `/health/detail` | *(unknown if unset)* |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins | *(required)* |
 | `RATE_LIMIT` | slowapi rate-limit for unsubscribe | `5/minute` |
@@ -900,3 +905,19 @@ profile + action routing with per-site Odoo lists, signed webhooks and a fan-out
 ## License
 
 MIT -- see [LICENSE](LICENSE).
+
+
+## Abmeldung aus Mautic-Mailings (`mautic_optout.py`, 20.12.2026)
+
+Ashant: "Mauxy should handle Unsubscribes." Every Mautic mail links to `GET /unsubscribe?t=<token>` and
+carries `List-Unsubscribe: <https://mauxy.engage.wapsol.de/unsubscribe?t={contactfield=mauxy_optout_token}>`
+plus `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) as per-email custom headers. The token
+is the Mautic contact id plus a 128-bit HMAC of id and address (no address in the URL); mauxy writes it
+into the contact field `mauxy_optout_token` (`POST /api/admin/mautic-optout/tokens?dry_run=false`, run
+before every send). GET shows a page with one button (read-only, safe against link scanners); POST
+(one-click or button) verifies the token against Mautic, sets Mautic DNC (reason 1), records mauxy's own
+opt-out (site `mautic`) and, with `MAUTIC_OPTOUT_ODOO=blacklist`, puts the address of an existing partner
+or lead on Odoo's `mail.blacklist`. Idempotent per token, retried while Mautic / Odoo are down, no
+tracking. Mautic must NOT contain `{unsubscribe_url}` in these mails, else it adds its own header in front.
+`POST /api/admin/mautic-optout/backfill?since=` gives Mautic a DNC for addresses that unsubscribed
+through the website form (those reached Odoo only). Tests: T-MOP-0xx (`tests/test_mautic_optout.py`).
