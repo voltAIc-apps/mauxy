@@ -164,10 +164,11 @@ that DNS for `DEPLOY_DOMAIN` points at the ingress.
 | `MAUTIC_USERNAME` | Mautic API basic-auth user | *(required)* |
 | `MAUTIC_PASSWORD` | Mautic API basic-auth password | *(required)* |
 | `MAUTIC_CLIENT_ID` / `MAUTIC_CLIENT_SECRET` | Mautic 7 API credential (OAuth2 client credentials); replaces basic auth when both are set | *(basic auth)* |
-| `MAUTIC_OPTOUT_SECRET` | HMAC secret of the Mautic opt-out tokens (`mautic_optout.py`); unset = `/unsubscribe` answers "invalid" / 503 | *(off)* |
-| `MAUTIC_OPTOUT_FIELD` / `MAUTIC_OPTOUT_SITE` | Mautic contact field holding the token / site name of mauxy's opt-out record | `mauxy_optout_token` / `mautic` |
-| `MAUTIC_OPTOUT_ODOO` | Odoo step of a Mautic opt-out: `off` or `blacklist` (mail.blacklist for an existing partner / lead only) | `off` |
-| `MAUTIC_OPTOUT_MAILTO` / `MAUTIC_OPTOUT_RATE_LIMIT` | mailto address in `List-Unsubscribe` (snippet) / per-IP limit of `/unsubscribe` | *(none)* / `120/minute` |
+| `S2S_SITES` | Comma-separated site ids allowed to call `POST /v1/unsubscribe` | *(none = bridge off)* |
+| `S2S_SECRET_<SITE>` | Per-site HMAC secret (>= 32 chars), site id upper-case, `-` -> `_` (e.g. `S2S_SECRET_SIMPLIFY_ERP`) | *(site off)* |
+| `S2S_MAX_SKEW_SECONDS` / `S2S_RATE_PER_MINUTE` | Replay window of the signed timestamp / per-site limit | `300` / `120` |
+| `MAUTIC_OPTOUT_SECRET` / `MAUTIC_OPTOUT_FIELD` | HMAC secret of the mail tokens / Mautic contact field holding them | *(tokens off)* / `mauxy_optout_token` |
+| `MAUTIC_OPTOUT_ODOO` | Odoo relay of an unsubscribe: `off` or `blacklist` (mail.blacklist for an existing partner / lead only) | `off` |
 | `MAUTIC_VERSION` | Target Mautic version (manual); seeds the `mautic_instance` row, shown in `/health/detail` | *(unknown if unset)* |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins | *(required)* |
 | `RATE_LIMIT` | slowapi rate-limit for unsubscribe | `5/minute` |
@@ -907,17 +908,71 @@ profile + action routing with per-site Odoo lists, signed webhooks and a fan-out
 MIT -- see [LICENSE](LICENSE).
 
 
-## Abmeldung aus Mautic-Mailings (`mautic_optout.py`, 20.12.2026)
+## Unsubscribe bridge site -> mauxy -> Mautic (`unsubscribe_api.py`, 20.12.2026)
 
-Ashant: "Mauxy should handle Unsubscribes." Every Mautic mail links to `GET /unsubscribe?t=<token>` and
-carries `List-Unsubscribe: <https://mauxy.engage.wapsol.de/unsubscribe?t={contactfield=mauxy_optout_token}>`
-plus `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) as per-email custom headers. The token
-is the Mautic contact id plus a 128-bit HMAC of id and address (no address in the URL); mauxy writes it
-into the contact field `mauxy_optout_token` (`POST /api/admin/mautic-optout/tokens?dry_run=false`, run
-before every send). GET shows a page with one button (read-only, safe against link scanners); POST
-(one-click or button) verifies the token against Mautic, sets Mautic DNC (reason 1), records mauxy's own
-opt-out (site `mautic`) and, with `MAUTIC_OPTOUT_ODOO=blacklist`, puts the address of an existing partner
-or lead on Odoo's `mail.blacklist`. Idempotent per token, retried while Mautic / Odoo are down, no
-tracking. Mautic must NOT contain `{unsubscribe_url}` in these mails, else it adds its own header in front.
-`POST /api/admin/mautic-optout/backfill?since=` gives Mautic a DNC for addresses that unsubscribed
-through the website form (those reached Odoo only). Tests: T-MOP-0xx (`tests/test_mautic_optout.py`).
+Ashant: "This component must just be a small bridge between the Internet and our Mautic system. Every
+website will send over its own form an API call to mauxy to forward the unsubscription request to
+Mautic. mauxy acts as a proxy to Mautic. Upon successful unsubscription on Mautic, mauxy relays the
+result to the site/web app." mauxy shows no page here; each site owns its form, its texts and its pages.
+
+**Cycle:** person -> site form (or the site's mail link / RFC 8058 one-click URL) -> site backend ->
+signed `POST /v1/unsubscribe` -> mauxy -> Mautic DNC (email channel, reason 1) -> JSON result -> site
+shows its own confirmation.
+
+**Request** (server-to-server only; a request with an `Origin` header or a CORS preflight gets 403):
+
+```
+POST https://mauxy.engage.wapsol.de/v1/unsubscribe
+Content-Type: application/json
+X-Mauxy-Timestamp: 1766224800
+X-Mauxy-Signature: v1=<hex HMAC-SHA256(S2S_SECRET_<SITE>, "<timestamp>.<raw body bytes>")>
+
+{"site_id": "simplify-erp", "email": "name@firma.de", "channel": "form", "reason": "optional, <= 200"}
+{"site_id": "simplify-erp", "token": "5.eswr5ugfcdWbrmQxMdP6rQ", "channel": "one_click"}
+```
+
+Exactly one of `email` / `token`. `channel`: form | link | one_click | reply | other.
+
+**Answers:** `200 {"status":"unsubscribed","contact_id":123,"already":false}` (repeat: `already:true`,
+nothing written) · `200 {"status":"not_found"}` · `400 {"status":"error","error":"invalid_token"|"invalid_request"}` ·
+`401 unauthorized` (unknown site, weak / missing secret, missing / bad / foreign signature, timestamp
+outside +-300 s, replayed signature: one answer for all) · `429 rate_limited` (per site) ·
+`503 mautic_unreachable` (retry later; idempotent).
+
+**Signing in the site backend** (Python; the same in Node with `crypto.createHmac`):
+
+```python
+import hashlib, hmac, json, time, urllib.request
+body = json.dumps({"site_id": "simplify-erp", "email": email, "channel": "form"}).encode()
+ts = str(int(time.time()))
+sig = "v1=" + hmac.new(SECRET.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+req = urllib.request.Request("https://mauxy.engage.wapsol.de/v1/unsubscribe", data=body, method="POST",
+                             headers={"Content-Type": "application/json", "X-Mauxy-Timestamp": ts,
+                                      "X-Mauxy-Signature": sig})
+```
+
+Sign the exact bytes you send. The secret lives only in the site's server environment, never in a
+browser bundle. Logs and `action_log` hold the address only as SHA-256.
+
+**Mail links and RFC 8058 one-click** point to the **sending brand's site**, never to mauxy:
+`List-Unsubscribe: <https://simplify-erp.de/de/unsubscribe?t={contactfield=mauxy_optout_token}>` and
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click`. The site answers the one-click POST server-side by
+forwarding `{"token": t, "channel": "one_click"}` to mauxy and returns 200; a GET shows the site's own
+page with a button. The token (`<contact id>.<128-bit HMAC of id + address>`, no address in the URL) is
+written into the Mautic field by `POST /api/admin/mautic-optout/tokens?dry_run=false` (run before every
+send). `POST /api/admin/mautic-optout/backfill?since=` gives Mautic a DNC for website-form opt-outs that
+reached Odoo only.
+
+**Kubernetes** (rec1, ns `mauxy`, existing `scripts/deploy.py` flow): Secret `mauxy-credentials` gets
+`MAUTIC_CLIENT_ID`, `MAUTIC_CLIENT_SECRET`, `MAUTIC_OPTOUT_SECRET`, `S2S_SITES` and one `S2S_SECRET_<SITE>`
+per site (names in `k8s/secret.yaml.example`; values never in git). The Deployment wires them explicitly
+(`optional: true`), keeps `MAUTIC_OPTOUT_ODOO=off`, probes `/healthz` (liveness + readiness), limits
+100m / 128Mi. The ingress exposes only `/api/` and `/v1/`; `/healthz`, `/health*`, `/ready`, `/openapi.json`
+stay in-cluster.
+
+**Rollout:** `--build` (new tag) -> `--secret` -> `--apply`; the initContainer applies patch 0014
+(`s2s_nonce`, new table only). Check: `kubectl -n mauxy rollout status deploy/mauxy`, in-cluster
+`/healthz`, a signed test call with a seed address. **Rollback:** `kubectl -n mauxy set image deploy/mauxy
+mauxy=crepo.re-cloud.io/re-cloud/mauxy:<previous tag>` (live 20.12.2026: `28e41ad`; older fallback
+`c3a382c`) and re-apply the previous `k8s/ingress.yaml` (path `/`). Patch 0014 only adds a table, the
+older image starts with it.
