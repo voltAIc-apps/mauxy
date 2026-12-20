@@ -56,9 +56,14 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ("mailing.subscription", "search_read"),
     ("mailing.subscription", "create"),    # existing contact joins the list
     ("mailing.subscription", "write"),     # opt_out flag only (see WRITE_FIELDS)
+    # Mautic opt-out (mautic_optout.py, MAUTIC_OPTOUT_ODOO=blacklist): address of an EXISTING
+    # partner / lead onto the blacklist (= is_blacklisted on partner + lead), field email only
+    ("mail.blacklist", "create"),
 })
 # write: model -> the only fields that may be written
 WRITE_FIELDS: dict[str, frozenset[str]] = {"mailing.subscription": frozenset({"opt_out"})}
+# create: model -> the only fields that may be set (models not listed: no field limit, as before)
+CREATE_FIELDS: dict[str, frozenset[str]] = {"mail.blacklist": frozenset({"email"})}
 
 # Odoo exception classes that will not go away by retrying
 _PERMANENT_PREFIXES = ("odoo.exceptions.", "builtins.", "werkzeug.exceptions.")
@@ -171,6 +176,11 @@ class OdooClient:
             vals = args[1] if len(args) > 1 and isinstance(args[1], dict) else None
             if vals is None or not vals or not set(vals) <= allowed:
                 raise OdooRefused(f"{model}.write: only {sorted(allowed)} may be written")
+        if method == "create" and model in CREATE_FIELDS:
+            allowed = CREATE_FIELDS[model]
+            vals = args[0] if args and isinstance(args[0], dict) else None
+            if vals is None or not vals or not set(vals) <= allowed:
+                raise OdooRefused(f"{model}.create: only {sorted(allowed)} may be set")
 
     async def execute(self, model: str, method: str, args: list, kwargs: Optional[dict] = None) -> Any:
         self._guard(model, method, args)

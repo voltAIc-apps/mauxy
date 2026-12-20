@@ -63,6 +63,8 @@ class FakeOdoo:
         rec = {"id": rid, "active": True, "write_date": self.stamp(), **vals}
         if "email" in rec and model in ("res.partner", "mailing.contact"):
             rec["email_normalized"] = (rec["email"] or "").strip().lower()
+        if model == "crm.lead" and rec.get("email_from"):
+            rec["email_normalized"] = rec["email_from"].strip().lower()
         self.db[model][rid] = rec
         return rid
 

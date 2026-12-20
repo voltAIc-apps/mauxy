@@ -15,6 +15,12 @@ from pathlib import Path
 os.environ.setdefault("MAUTIC_BASE_URL", "https://mautic.test")
 os.environ.setdefault("MAUTIC_USERNAME", "u")
 os.environ.setdefault("MAUTIC_PASSWORD", "p")
+# unsubscribe bridge (unsubscribe_api.py): two signed sites, mail-token secret; Odoo step off as in prod
+os.environ.setdefault("MAUTIC_OPTOUT_SECRET", "optout-test-secret-for-pytest-only")
+os.environ.setdefault("S2S_SITES", "simplify-erp,slyy, weak-site")
+os.environ.setdefault("S2S_SECRET_SIMPLIFY_ERP", "s2s-simplify-erp-test-secret-0123456789abcdef")
+os.environ.setdefault("S2S_SECRET_SLYY", "s2s-slyy-test-secret-0123456789abcdef-xyz")
+os.environ.setdefault("S2S_SECRET_WEAK_SITE", "too-short")
 os.environ.setdefault("ALLOWED_ORIGINS", "http://testserver,https://site.test")
 os.environ.setdefault("RATE_LIMIT", "10000/minute")
 os.environ.setdefault("CONFIRM_RATE_LIMIT", "10000/minute")

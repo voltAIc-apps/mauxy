@@ -4,6 +4,7 @@ service of simplify-erp.de for newsletter, Migration Radar, Selbst-Check and eve
 
   newsletter   GET /api/challenge, POST /api/subscribe, GET+POST /api/confirm,
                POST /api/unsubscribe                                        (this file)
+  unsubscribe bridge  POST /v1/unsubscribe (server-to-server, signed per site) (unsubscribe_api.py)
   admin        /api/actions, /api/admin/sites|quiz|mautic-instance          (this file)
   self-check   /api/selfcheck*                                              (selfcheck_api.py, SPEC-020)
   CTA leads    /api/lead*                                                   (leads_api.py, SPEC-021)
@@ -65,6 +66,7 @@ import jobs
 import lead_sync
 import leads_api
 import mailer
+import unsubscribe_api
 import routing
 import selfcheck_api
 import sinks
@@ -433,6 +435,15 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def server_to_server_only(request: Request, call_next):
+    """/v1/* is called by the sites' backends only: no CORS preflight, no browser (Origin) calls.
+    Registered after CORSMiddleware = runs before it."""
+    if request.url.path.startswith("/v1/") and (request.method == "OPTIONS" or "origin" in request.headers):
+        return JSONResponse({"status": "error", "error": "forbidden"}, status_code=403)
+    return await call_next(request)
 
 
 # -- Helpers ----------------------------------------------------------------
@@ -901,6 +912,13 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/healthz")
+async def healthz(request: Request):
+    """k8s liveness + readiness probe (in-cluster only, not on the ingress): process alive and the
+    SQLite DB answers. No downstream (Mautic, Odoo, SMTP) involved."""
+    return await ready(request)
+
+
 @app.get("/ready")
 async def ready(request: Request):
     """k8s readiness probe -- local only: the SQLite DB answers. Deliberately NOT tied to a sink
@@ -1201,6 +1219,8 @@ app.include_router(selfcheck_api.build_router(limiter=limiter, admin_ok=admin_ok
 app.include_router(leads_api.build_router(limiter=limiter, admin_ok=admin_ok))
 # -- Website visitor LinkedIn login (sign-in only; replaces app2li, owner decision 2026-11-08) --
 app.include_router(auth_api.build_router(limiter=limiter))
+# Unsubscribe bridge site -> Mautic: POST /v1/unsubscribe, signed server-to-server calls (unsubscribe_api.py)
+app.include_router(unsubscribe_api.build_router(admin_ok=admin_ok, log_action=log_action))
 
 
 class _NoEventAccessLog(logging.Filter):

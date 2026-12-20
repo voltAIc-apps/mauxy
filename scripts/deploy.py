@@ -71,10 +71,20 @@ KNOWN_VARS = [
         # per-site brand + routing (db-patches/0006); webhook secrets: WEBHOOK_SECRET_<REF> (pattern below)
         "DEFAULT_SITE", "BRAND_LOGO_MAX_BYTES", "MAIL_SENDER_DOMAINS", "WEBHOOK_ALLOWED_HOSTS", "WEBHOOK_TIMEOUT",
         "OPTOUT_RESIGNUP_DAYS",
+        # unsubscribe bridge (unsubscribe_api.py) + Mautic OAuth2 client credentials; per-site secrets
+        # S2S_SECRET_<SITE> (pattern below)
+        "MAUTIC_CLIENT_ID", "MAUTIC_CLIENT_SECRET", "MAUTIC_OPTOUT_SECRET", "MAUTIC_OPTOUT_FIELD",
+        "MAUTIC_OPTOUT_ODOO", "S2S_SITES", "S2S_MAX_SKEW_SECONDS", "S2S_RATE_PER_MINUTE",
     )),
 ]
 # One secret per webhook target (routing.py secret_ref -> WEBHOOK_SECRET_<REF>): any number, synced too.
 WEBHOOK_SECRET_RE = re.compile(r"^WEBHOOK_SECRET_[A-Z0-9_]{1,40}$")
+# One secret per calling site of the unsubscribe bridge (S2S_SITES): S2S_SECRET_<SITE>, synced too.
+S2S_SECRET_RE = re.compile(r"^S2S_SECRET_[A-Z0-9_]{1,40}$")
+
+
+def _dynamic_secret(key: str) -> bool:
+    return bool(WEBHOOK_SECRET_RE.match(key) or S2S_SECRET_RE.match(key))
 
 RENDER_REQUIRED = ["DEPLOY_NAMESPACE", "DEPLOY_IMAGE", "DEPLOY_DOMAIN", "DEPLOY_IMAGE_PULL_SECRET"]
 
@@ -134,7 +144,7 @@ def do_secret(variables: dict):
     ns = variables["DEPLOY_NAMESPACE"]
     args = ["kubectl", "create", "secret", "generic", "mauxy-credentials", "-n", ns,
             "--dry-run=client", "-o", "yaml"]
-    for key in SECRET_KEYS + sorted(k for k in variables if WEBHOOK_SECRET_RE.match(k)):
+    for key in SECRET_KEYS + sorted(k for k in variables if _dynamic_secret(k)):
         if variables.get(key):
             args += [f"--from-literal={key}={variables[key]}"]
     print(f"==> sync Secret mauxy-credentials (ns {ns})")
@@ -186,7 +196,7 @@ def main():
 
     env_path = Path(args.env_file) if os.path.isabs(args.env_file) else PROJECT_ROOT / args.env_file
     variables = load_dotenv(env_path)
-    for key in KNOWN_VARS + [k for k in os.environ if WEBHOOK_SECRET_RE.match(k)]:  # real env vars win over .env
+    for key in KNOWN_VARS + [k for k in os.environ if _dynamic_secret(k)]:  # real env vars win over .env
         if os.environ.get(key):
             variables[key] = os.environ[key]
 

@@ -18,8 +18,18 @@ spec:
   rules:
     - host: ${DEPLOY_DOMAIN}
       http:
+        # Only the API is public: /api/* (site calls, DOI / lead confirm links, LinkedIn callback, admin)
+        # and /v1/* (server-to-server unsubscribe bridge). /healthz, /health*, /ready, /openapi.json stay
+        # in-cluster (probes); every other path answers 404 at the ingress.
         paths:
-          - path: /
+          - path: /api/
+            pathType: Prefix
+            backend:
+              service:
+                name: mauxy
+                port:
+                  number: 80
+          - path: /v1/
             pathType: Prefix
             backend:
               service:
