@@ -15,6 +15,8 @@ from pathlib import Path
 os.environ.setdefault("MAUTIC_BASE_URL", "https://mautic.test")
 os.environ.setdefault("MAUTIC_USERNAME", "u")
 os.environ.setdefault("MAUTIC_PASSWORD", "p")
+# Abmeldung aus Mautic-Mailings (mautic_optout.py); Odoo step off by default as in prod
+os.environ.setdefault("MAUTIC_OPTOUT_SECRET", "optout-test-secret-for-pytest-only")
 os.environ.setdefault("ALLOWED_ORIGINS", "http://testserver,https://site.test")
 os.environ.setdefault("RATE_LIMIT", "10000/minute")
 os.environ.setdefault("CONFIRM_RATE_LIMIT", "10000/minute")
