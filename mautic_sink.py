@@ -11,11 +11,16 @@ Behaviour is the pre-2026-11-08 one (tests T-SEC-0xx, T-SC-120/122 run against i
               DOI, so a Mautic DOI campaign on that segment must be switched off (double mail).
   unsubscribe add the contact to the e-mail DNC list
 Credentials (MAUTIC_BASE_URL / MAUTIC_USERNAME / MAUTIC_PASSWORD) from env, never logged.
+Auth: OAuth2 client credentials (MAUTIC_CLIENT_ID / MAUTIC_CLIENT_SECRET, an API credential of
+Mautic 7) when both are set, else HTTP Basic (needs "API basic auth" on in Mautic; off on
+engage.wapsol.de since 7.x -> HTTP 403). The token is cached until shortly before it expires and
+fetched again once on a 401.
 """
 from __future__ import annotations
 
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -28,6 +33,8 @@ logger = logging.getLogger("mauxy.mautic")
 MAUTIC_BASE_URL = os.environ.get("MAUTIC_BASE_URL", "")
 MAUTIC_USERNAME = os.environ.get("MAUTIC_USERNAME", "")
 MAUTIC_PASSWORD = os.environ.get("MAUTIC_PASSWORD", "")
+MAUTIC_CLIENT_ID = os.environ.get("MAUTIC_CLIENT_ID", "")
+MAUTIC_CLIENT_SECRET = os.environ.get("MAUTIC_CLIENT_SECRET", "")
 MAUTIC_RADAR_TAG = os.environ.get("MAUTIC_RADAR_TAG", "migration_radar_confirmed")
 MAUTIC_RADAR_SEGMENT_ID = os.environ.get("MAUTIC_RADAR_SEGMENT_ID", "")
 
@@ -35,7 +42,44 @@ MAUTIC_RADAR_SEGMENT_ID = os.environ.get("MAUTIC_RADAR_SEGMENT_ID", "")
 LIST_TAGS = {"newsletter": "newsletter_confirmed", "radar": MAUTIC_RADAR_TAG}
 
 
-def _auth() -> tuple[str, str]:
+class _ClientCredentials(httpx.Auth):
+    """OAuth2 client_credentials for the Mautic API (token request through the same client)."""
+    requires_response_body = True
+
+    def __init__(self) -> None:
+        self._token = ""
+        self._expires = 0.0
+
+    def _token_request(self) -> httpx.Request:
+        return httpx.Request("POST", f"{MAUTIC_BASE_URL}/oauth/v2/token", data={
+            "grant_type": "client_credentials", "client_id": MAUTIC_CLIENT_ID,
+            "client_secret": MAUTIC_CLIENT_SECRET})
+
+    def _store(self, resp: httpx.Response) -> None:
+        if resp.status_code != 200:
+            self._token, self._expires = "", 0.0
+            return
+        body = resp.json()
+        self._token = str(body.get("access_token") or "")
+        self._expires = time.monotonic() + max(int(body.get("expires_in") or 0) - 60, 0)
+
+    def auth_flow(self, request: httpx.Request):
+        if not self._token or time.monotonic() >= self._expires:
+            self._store((yield self._token_request()))
+        request.headers["Authorization"] = f"Bearer {self._token}"
+        response = yield request
+        if response.status_code == 401:  # revoked / expired early: one fresh token, one retry
+            self._store((yield self._token_request()))
+            request.headers["Authorization"] = f"Bearer {self._token}"
+            yield request
+
+
+_oauth = _ClientCredentials()
+
+
+def _auth() -> httpx.Auth | tuple[str, str]:
+    if MAUTIC_CLIENT_ID and MAUTIC_CLIENT_SECRET:
+        return _oauth
     return (MAUTIC_USERNAME, MAUTIC_PASSWORD)
 
 
