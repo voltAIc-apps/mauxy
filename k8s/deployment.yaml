@@ -124,7 +124,7 @@ spec:
               memory: "48Mi"
               cpu: "25m"
             limits:
-              memory: "128Mi"
+              memory: "256Mi"  # Mautic-Token-Sync über ~34k Kontakte: bei 128Mi OOM (20.12.2026)
               cpu: "100m"
           # Liveness + readiness hit /healthz (in-cluster only, not on the ingress): process alive and the
           # SQLite DB answers; never tied to Mautic / Odoo, so an outage never restarts the pod.
