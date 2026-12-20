@@ -49,6 +49,73 @@ spec:
           envFrom:
             - secretRef:
                 name: mauxy-credentials
+          # Unsubscribe bridge (unsubscribe_api.py): listed explicitly so the wiring is visible; values
+          # only in the Secret mauxy-credentials (scripts/deploy.py --secret). Optional: a missing key
+          # disables that site / the bridge instead of blocking the pod. A new site = S2S_SITES + its
+          # S2S_SECRET_<SITE> in the Secret (envFrom picks it up) and a line here.
+          env:
+            - name: MAUTIC_OPTOUT_ODOO
+              value: "off"   # Odoo mail.blacklist relay stays off until Ashant's CRM write list
+            - name: MAUTIC_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: MAUTIC_BASE_URL
+                  optional: true
+            - name: MAUTIC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: MAUTIC_CLIENT_ID
+                  optional: true
+            - name: MAUTIC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: MAUTIC_CLIENT_SECRET
+                  optional: true
+            - name: MAUTIC_OPTOUT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: MAUTIC_OPTOUT_SECRET
+                  optional: true
+            - name: S2S_SITES
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: S2S_SITES
+                  optional: true
+            - name: S2S_SECRET_SIMPLIFY_ERP
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: S2S_SECRET_SIMPLIFY_ERP
+                  optional: true
+            - name: S2S_SECRET_SLYY
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: S2S_SECRET_SLYY
+                  optional: true
+            - name: S2S_SECRET_POWERON
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: S2S_SECRET_POWERON
+                  optional: true
+            - name: S2S_SECRET_RE_CLOUD
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: S2S_SECRET_RE_CLOUD
+                  optional: true
+            - name: S2S_SECRET_LUDO
+              valueFrom:
+                secretKeyRef:
+                  name: mauxy-credentials
+                  key: S2S_SECRET_LUDO
+                  optional: true
           volumeMounts:
             - name: data
               mountPath: /data
@@ -59,20 +126,19 @@ spec:
             limits:
               memory: "128Mi"
               cpu: "100m"
-          # Liveness hits /health (Mautic-independent: only restarts a wedged process).
+          # Liveness + readiness hit /healthz (in-cluster only, not on the ingress): process alive and the
+          # SQLite DB answers; never tied to Mautic / Odoo, so an outage never restarts the pod.
           livenessProbe:
             httpGet:
-              path: /health
+              path: /healthz
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
-          # Readiness hits /ready (local only: the SQLite DB answers; NOT tied to a sink, every
-          # endpoint degrades gracefully while erp.wapsol / Mautic is down).
           readinessProbe:
             httpGet:
-              path: /ready
+              path: /healthz
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10
