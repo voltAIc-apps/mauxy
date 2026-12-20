@@ -90,9 +90,9 @@ def test_t_upg_020_direct_lead_and_receipt(client, outbox, utm, direct):
               "Email domain: muster.example", "Line: upg / Gate: g06", "x_geheim_bericht", "campaign g06-upgrade-2027q1"):
         assert s in desc, s
     (mail,) = outbox
-    assert mail["to"] == "it@muster.example" and mail["subject"].startswith("Ihre kostenlose Upgrade-Prüfung auf ")
+    assert mail["to"] == "it@muster.example" and mail["subject"].startswith("Ihre kostenfreie Upgrade-Prüfung auf ")
     body = mail["body"]
-    assert "Aufwand Upgrade auf Odoo 20: 2,5 Tage (Basisaufwand; eigene Module bewerten wir in der Prüfung)" in body
+    assert "Aufwand Upgrade auf Odoo 20: 2,5 Personentage (Basisaufwand; eigene Module bewerten wir in der Prüfung)" in body
     assert "Modulliste: erhalten" in body
     assert "x_geheim_bericht" not in body and "Muster GmbH" not in body  # no browser text to an unconfirmed address
     assert "€" not in body and "EUR" not in body  # no euros before 0010
@@ -126,7 +126,7 @@ def test_t_upg_022_hot_and_honest_fit(client, outbox, odoo, direct):
     assert lead["name"].startswith("Website: Upgrade check v19→v20 EE")  # not hot
     assert "Honest fit (Enterprise, no own modules: upgrade included in the Odoo subscription): yes" in lead["description"]
     assert "Hot signal: no" in lead["description"]
-    assert "1 Tage" in outbox[0]["body"] and "Basisaufwand" not in outbox[0]["body"]
+    assert "1 Personentag\n" in outbox[0]["body"] and "Basisaufwand" not in outbox[0]["body"]
     assert upgrade_check.hot("19", "5-9", False) == ["5-9 own modules"]
     assert upgrade_check.hot("19", "0", True) == ["callback requested"]
     assert upgrade_check.hot("18", "1-4", False) == []
@@ -138,7 +138,7 @@ def test_t_upg_023_doi_flow_switch(client, outbox, odoo, monkeypatch):
     drain(client)
     assert odoo.leads() == [] and odoo.calls == []
     (mail,) = outbox
-    assert "eine Anfrage zur kostenlosen Upgrade-Prüfung" in mail["body"]
+    assert "eine Anfrage zur kostenfreien Upgrade-Prüfung" in mail["body"]
     r = click_confirm(client, link_of(mail))
     drain(client)
     assert r.headers["location"] == "https://site.test/de/anfrage/bestaetigt?art=upgrade_check"

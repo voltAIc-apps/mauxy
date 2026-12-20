@@ -246,7 +246,7 @@ KIND_LABEL = {
     "inquiry": {"de": "eine Anfrage zu einer App bzw. einem Modul", "en": "an inquiry about an app or module"},
     "webinar": {"de": "eine Webinar-Anmeldung", "en": "a webinar registration"},
     "checkout": {"de": "eine Bestellung im Shop", "en": "an order in the shop"},
-    "upgrade_check": {"de": "eine Anfrage zur kostenlosen Upgrade-Prüfung", "en": "a request for the free upgrade check"},
+    "upgrade_check": {"de": "eine Anfrage zur kostenfreien Upgrade-Prüfung", "en": "a request for the free upgrade check"},
 }
 # {site} = the site's website name (brand.label), {footer} = its mail footer (simplify-erp seed:
 # "Ashant Chalasani / Simplify-ERP, wapsol GmbH / imprint", i.e. the text of before 0006)

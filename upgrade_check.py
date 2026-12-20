@@ -132,11 +132,11 @@ EDITION_TEXT = {"community": {"de": "Community", "en": "Community"}, "enterprise
 BAND_TEXT = {"unknown": {"de": "weiß nicht", "en": "not sure"}}
 
 RECEIPT = {
-    "de": ("Ihre kostenlose Upgrade-Prüfung auf {site}",
-           "Guten Tag,\n\nvielen Dank für Ihre Anfrage zur kostenlosen Upgrade-Prüfung auf {site}.\n\n"
+    "de": ("Ihre kostenfreie Upgrade-Prüfung auf {site}",
+           "Guten Tag,\n\nvielen Dank für Ihre Anfrage zur kostenfreien Upgrade-Prüfung auf {site}.\n\n"
            "Ihre Angaben:\n{facts}\n\n"
            "Ihren von uns geprüften Festpreis erhalten Sie bis {due} an diese Adresse. "
-           "Die Prüfung ist kostenlos und unverbindlich.\n\n"
+           "Die Prüfung ist kostenfrei und unverbindlich.\n\n"
            "Modulliste nachreichen: Antworten Sie einfach auf unsere Festpreis-Mail mit der Liste "
            "(Odoo: Apps, Filter entfernen, Listenansicht, alle auswählen, Exportieren).{nl}\n\n"
            "Wenn die Anfrage nicht von Ihnen stammt, antworten Sie kurz auf diese Mail; dann löschen wir "
@@ -166,7 +166,7 @@ def facts(d: dict, lang: str) -> str:
     if lang == "de":
         lines = [f"- Aktuelle Version: {version}", f"- Edition: {EDITION_TEXT[e][lang]}", f"- Eigene Module: {band}"]
         if dd is not None:
-            lines.append(f"- Aufwand Upgrade auf Odoo {TARGET}: {fmt_days(dd, lang)} Tage"
+            lines.append(f"- Aufwand Upgrade auf Odoo {TARGET}: {fmt_days(dd, lang)} Personentag" + ("" if dd == 1 else "e")
                          + (" (Basisaufwand; eigene Module bewerten wir in der Prüfung)" if b != "0" else ""))
         if d.get("modules"):
             lines.append("- Modulliste: erhalten")
@@ -175,7 +175,7 @@ def facts(d: dict, lang: str) -> str:
     else:
         lines = [f"- Current version: {version}", f"- Edition: {EDITION_TEXT[e][lang]}", f"- Own modules: {band}"]
         if dd is not None:
-            lines.append(f"- Effort for the upgrade to Odoo {TARGET}: {fmt_days(dd, lang)} days"
+            lines.append(f"- Effort for the upgrade to Odoo {TARGET}: {fmt_days(dd, lang)} person-day" + ("" if dd == 1 else "s")
                          + (" (base effort; we assess your own modules in the check)" if b != "0" else ""))
         if d.get("modules"):
             lines.append("- Module list: received")
