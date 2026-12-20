@@ -361,10 +361,28 @@ async def _apply_patches_in_memory(db: aiosqlite.Connection) -> None:
     await db.commit()
 
 
-async def purge_newsletter_pending(db: aiosqlite.Connection) -> None:
+async def purge_newsletter_pending(db: aiosqlite.Connection) -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=NEWSLETTER_PENDING_DAYS)).isoformat(timespec="seconds")
-    await db.execute("DELETE FROM newsletter_pending WHERE created_at < ?", (cutoff,))
+    cur = await db.execute("DELETE FROM newsletter_pending WHERE created_at < ?", (cutoff,))
     await db.commit()
+    return cur.rowcount or 0
+
+
+# Unconfirmed sign-ups are deleted on a schedule, not only on the next sign-up (privacy policy:
+# "Unbestätigte Anmeldungen löschen wir nach 7 Tagen", Ashant 20.12.2026). Hourly, so no row
+# outlives NEWSLETTER_PENDING_DAYS by more than an hour.
+PENDING_PURGE_INTERVAL = int(os.environ.get("PENDING_PURGE_INTERVAL", "3600"))
+
+
+async def pending_purger(db: aiosqlite.Connection) -> None:
+    while True:
+        await asyncio.sleep(PENDING_PURGE_INTERVAL)
+        try:
+            n = await purge_newsletter_pending(db)
+            if n:
+                logger.info("NEWSLETTER_PENDING_PURGED rows=%d", n)
+        except Exception as exc:  # never kill the loop; next run retries
+            logger.error("NEWSLETTER_PENDING_PURGE_ERROR error=%s", exc.__class__.__name__)
 
 
 @asynccontextmanager
@@ -408,8 +426,10 @@ async def lifespan(app: FastAPI):
     await routing.resume(db)    # per-target fan-out deliveries interrupted by a restart
     await mailer.resume(jobs.spawn)  # mails that were queued when the process stopped
     auth_purger = asyncio.get_running_loop().create_task(auth_api.purger(db), name="auth_purger")
+    pending_task = asyncio.get_running_loop().create_task(pending_purger(db), name="pending_purger")
     yield
     auth_purger.cancel()
+    pending_task.cancel()
     # finish pending DOI mails before the DB closes; retries sleeping in their backoff are
     # cancelled (state stays in SQLite, resumed on the next start)
     await jobs.drain(timeout=float(os.environ.get("SHUTDOWN_DRAIN_SECONDS", "10")))
