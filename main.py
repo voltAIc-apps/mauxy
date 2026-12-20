@@ -580,6 +580,59 @@ NEWSLETTER_DOI = {
 }
 
 
+# Lead magnets (gate texts: legal/ebics_guide_gate_2026-12-20.md, variant B, Ashant 20.12.2026): the
+# source picks the DOI text; the guide link goes out only AFTER the click (audience "confirmed") and is
+# shown on the confirmed page. The consent text version is logged with the sign-up and the click (K7).
+LEAD_MAGNETS = {
+    "ebics-leitfaden": {
+        "url": os.environ.get("EBICS_GUIDE_URL", "").strip(),
+        "consent": "ebics-leitfaden-b-2026-12-20",
+        "guide": "ebics",
+        "doi": {"de": (
+            "Bitte bestätigen: Infomail und EBICS-Leitfaden",
+            "Guten Tag,\n\nSie haben auf simplify-erp.de den EBICS-Leitfaden für Odoo angefordert und dafür die "
+            "Infomail von Simplify-ERP™ bestellt. Bitte bestätigen Sie Ihre Anmeldung:\n\n{link}\n\n"
+            "Danach senden wir Ihnen den Link zum Leitfaden. Die Infomail erscheint etwa einmal im Monat. Sie können "
+            "sie jederzeit über den Abmeldelink in jeder Ausgabe abbestellen; den Leitfaden behalten Sie.\n\n"
+            "Haben Sie nichts angefordert, ignorieren Sie diese E-Mail. Ohne Bestätigung erhalten Sie keine weitere "
+            "E-Mail von uns, und wir löschen Ihre Adresse nach {days} Tagen. Der Bestätigungslink ist {hours} Stunden "
+            "gültig.\n"),
+        },
+        "mail": {"de": (
+            "Ihr EBICS-Leitfaden für Odoo",
+            "Guten Tag,\n\nvielen Dank für Ihre Bestätigung. Hier ist Ihr Leitfaden:\n\n"
+            "Leitfaden herunterladen (PDF): {url}\n\nDer Link bleibt gültig.\n\n"
+            "Die Infomail können Sie jederzeit über den Abmeldelink in jeder Ausgabe abbestellen; den Leitfaden "
+            "behalten Sie.\n"),
+        },
+    },
+}
+
+
+def lead_magnet(source: Optional[str]) -> Optional[dict]:
+    m = LEAD_MAGNETS.get(source or "")
+    return m if m and m["url"] else None
+
+
+async def _send_lead_magnet(request: Request, email: str, source: str, locale: str, site: Optional[str],
+                            pid: str, log: dict) -> None:
+    """After a confirmed DOI: the promised guide link (once per pending row; failures are logged only)."""
+    m = lead_magnet(source)
+    if not m:
+        return
+    lang = locale if locale in m["mail"] else "de"
+    subject, body = m["mail"][lang]
+    body = brand.with_footer(body.format(url=m["url"]), site, lang)
+    try:
+        ok = await mailer.send(email, subject, body, audience="confirmed", key=f"lm-{source}-{pid}",
+                               sender=brand.sender(site))
+    except mailer.MailRejected as exc:
+        ok = False
+        logger.error("LEAD_MAGNET_REJECTED source=%s error=%s", source, str(exc)[:120])
+    await log_action(request, email, "lead_magnet_sent" if ok else "lead_magnet_failed",
+                     error_detail=f"source={source} consent={m['consent']}", **log)
+
+
 # -- Sink health ---------------------------------------------------------------
 async def _check_sinks() -> dict:
     """Lead + subscriber sink reachability (global + sinks pinned by sites); cached HEALTH_CHECK_CACHE_TTL s."""
@@ -591,14 +644,15 @@ async def _check_sinks() -> dict:
     return _sink_health
 
 
-def _nl_redirect(site: Optional[str], locale: str, outcome: str, reason: str | None = None) -> str:
+def _nl_redirect(site: Optional[str], locale: str, outcome: str, reason: str | None = None,
+                 guide: str | None = None) -> str:
     """Newsletter redirect after the click (brand.redirect_url: the site's explicit target >
     its website_url > PUBLIC_WEBSITE_BASE_URL). Invalid locale -> the site's default, else EN."""
     b = brand.get(site)
     lang = locale if locale in ("en", "de") else (b.default_locale if b else "en")
     path = f"/{lang}/newsletter/confirmed" if outcome == "confirmed" else f"/{lang}/newsletter/confirm-error"
     return brand.redirect_url(site, "newsletter", lang, outcome, env_base=PUBLIC_WEBSITE_BASE_URL, path=path,
-                              params={"reason": reason} if reason else None)
+                              params={"reason": reason} if reason else ({"leitfaden": guide} if guide else None))
 
 
 PENDING = {"status": "pending_confirmation"}
@@ -748,7 +802,8 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
         await log_action(request, email, "subscribe_resignup_throttled", **log)
         return
 
-    subject, body = NEWSLETTER_DOI[payload.locale]
+    magnet = lead_magnet(payload.source)
+    subject, body = (magnet["doi"].get(payload.locale) or magnet["doi"]["de"]) if magnet else NEWSLETTER_DOI[payload.locale]
     body = brand.with_footer(body.format(
         link=f"{PUBLIC_BASE_URL}/api/confirm?token={token}",
         hours=CONFIRM_TOKEN_MAX_AGE // 3600, days=NEWSLETTER_PENDING_DAYS,
@@ -759,7 +814,8 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
         await db.commit()
         await log_action(request, email, "subscribe_error", error_detail="mail_failed", **log)
         return
-    await log_action(request, email, "subscribe_ok", **log)
+    await log_action(request, email, "subscribe_ok",
+                     error_detail=f"consent={magnet['consent']}" if magnet else None, **log)
 
 
 async def _pending_for_token(db: aiosqlite.Connection, token: Optional[str]) -> tuple[Optional[aiosqlite.Row], str]:
@@ -882,9 +938,13 @@ async def confirm(request: Request):
         await routing.fan_out(db, site=site, action="subscribe", event_ref=f"nl:{pid}", to=to, data={
             "email": email, "locale": locale, "source": row["source"], "page_url": row["page_url"],
             "segment": row["segment"] or "", "lists": ["newsletter"], **({"_reconfirmed_at": reconfirmed_at} if reconfirmed_at else {})})
+        magnet = lead_magnet(row["source"])
         await log_action(request, email, "confirm_ok",
-                         error_detail=f"routed:{len(to)}" + (" reconfirmed" if reconfirmed_at else ""), **log)
-        return RedirectResponse(_nl_redirect(site, locale, "confirmed"), status_code=303)
+                         error_detail=f"routed:{len(to)}" + (" reconfirmed" if reconfirmed_at else "")
+                         + (f" consent={magnet['consent']}" if magnet else ""), **log)
+        await _send_lead_magnet(request, email, row["source"], locale, site, pid, log)
+        return RedirectResponse(_nl_redirect(site, locale, "confirmed", guide=magnet["guide"] if magnet else None),
+                                status_code=303)
 
     try:
         result = await sinks.subscriber_sink(row["sink"] or None).subscribe(
@@ -900,8 +960,12 @@ async def confirm(request: Request):
         await log_action(request, email, "confirm_dnc_refused", **log)
         return fail(locale, "unavailable", site)
 
-    await log_action(request, email, "confirm_ok", error_detail=None if result == "ok" else result, **log)
-    return RedirectResponse(_nl_redirect(site, locale, "confirmed"), status_code=303)
+    magnet = lead_magnet(row["source"])
+    await log_action(request, email, "confirm_ok", error_detail=(None if result == "ok" else result) if not magnet
+                     else f"{'' if result == 'ok' else result} consent={magnet['consent']}".strip(), **log)
+    await _send_lead_magnet(request, email, row["source"], locale, site, pid, log)
+    return RedirectResponse(_nl_redirect(site, locale, "confirmed", guide=magnet["guide"] if magnet else None),
+                            status_code=303)
 
 
 # -- Routes -----------------------------------------------------------------
