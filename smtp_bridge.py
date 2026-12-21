@@ -171,7 +171,7 @@ class Handler:
                 _ATT[tok] = (time.monotonic() + _ttl(), data, ctype, name)
                 r = await client.post("/api/assets/new", json={
                     "title": f"mauxy tmp {tok[:8]}", "storageLocation": "remote",
-                    "remotePath": f"{base}/api/bridge/attachment/{tok}/{name}", "isPublished": True})
+                    "file": f"{base}/api/bridge/attachment/{tok}/{name}", "isPublished": True})
                 mautic_mail._raise_for(r, "asset")
                 out.append(int(r.json()["asset"]["id"]))
         return out
