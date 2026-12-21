@@ -621,6 +621,15 @@ def newsletter_confirm_link(site: Optional[str], locale: str, token: str) -> str
     return f"{PUBLIC_BASE_URL}/api/confirm?token={token}"
 
 
+def _mautic_tpl(site: Optional[str], key: str, lang: str, **tokens: str) -> tuple[str, dict]:
+    """(Mautic email key, tokens) of a named mail. Every URL goes in as a token: Mautic turns literal URLs
+    of the content into click-tracking links (engage.wapsol.de/r/...), token values stay as they are."""
+    b = brand.get(site)
+    imprint = (b.imprint_url or "").replace("{lang}", lang) if b else ""
+    privacy = (b.privacy_url or "").replace("{lang}", lang) if b else ""
+    return f"{site}:{key}_{lang}", {**tokens, "imprint_url": imprint, "privacy_url": privacy}
+
+
 # Lead magnets (gate texts: legal/ebics_guide_gate_2026-12-20.md, variant B, Ashant 20.12.2026): the
 # source picks the DOI text; the guide link goes out only AFTER the click (audience "confirmed") and is
 # shown on the confirmed page. The consent text version is logged with the sign-up and the click (K7).
@@ -676,7 +685,7 @@ async def _send_lead_magnet(request: Request, email: str, source: str, locale: s
     try:
         ok = await mailer.send(email, subject, body, html=html_part, attachments=atts, audience="confirmed",
                                key=f"lm-{source}-{pid}", sender=brand.sender(site),
-                               template=(f"{site}:guide_{m['guide']}_{lang}", {"guide_url": m["url"]}))
+                               template=_mautic_tpl(site, f"guide_{m['guide']}", lang, guide_url=m["url"]))
     except mailer.MailRejected as exc:
         ok = False
         logger.error("LEAD_MAGNET_REJECTED source=%s error=%s", source, str(exc)[:120])
@@ -861,9 +870,10 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
         link=(link := newsletter_confirm_link(site["site"], payload.locale, token)),
         hours=CONFIRM_TOKEN_MAX_AGE // 3600, days=NEWSLETTER_PENDING_DAYS,
     ), site["site"], payload.locale)
-    tpl = f"{site['site']}:doi_{magnet['guide'] if magnet else 'newsletter'}_{payload.locale}"
+    tpl = _mautic_tpl(site["site"], f"doi_{magnet['guide'] if magnet else 'newsletter'}", payload.locale,
+                      confirm_url=link)
     ok = await mailer.send(email, subject, body, audience="doi", key=f"nl-doi-{pid}", sender=brand.sender(site["site"]),
-                           template=(tpl, {"confirm_url": link}))
+                           template=tpl)
     if not ok:
         await db.execute("DELETE FROM newsletter_pending WHERE id = ?", (pid,))
         await db.commit()
@@ -908,7 +918,7 @@ async def _send_already_subscribed(request: Request, db: aiosqlite.Connection, e
     body = brand.with_footer(body.format(site=host, guide_block=guide_block), site["site"], lang)
     ok = await mailer.send(email, subject, body, audience="confirmed", key=f"nl-already-{secrets.token_hex(8)}",
                            sender=brand.sender(site["site"]),
-                           template=(f"{site['site']}:already_{lang}", {"guide_block": guide_block}))
+                           template=_mautic_tpl(site["site"], "already", lang, guide_block=guide_block))
     await log_action(request, email, "subscribe_already_mailed" if ok else "subscribe_already_confirmed",
                      error_detail=None if ok else "note_mail_failed", **log)
 
