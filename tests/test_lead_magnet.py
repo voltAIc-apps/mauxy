@@ -39,3 +39,27 @@ def test_t_lm_003_no_url_normal_doi(client, outbox, odoo, monkeypatch):
     _subscribe(client, email="lm2@example.com")
     (doi,) = [m for m in outbox if m["to"] == "lm2@example.com"]
     assert doi["subject"] == mauxy_main.NEWSLETTER_DOI["de"][0]
+
+
+def test_t_lm_004_confirm_link_on_brand_site(monkeypatch):
+    monkeypatch.setattr(mauxy_main, "NEWSLETTER_CONFIRM_ON_SITE", {"simplify-erp"})
+    import brand
+    monkeypatch.setattr(brand, "base_url", lambda site, env_base: "https://site.test")
+    assert mauxy_main.newsletter_confirm_link("simplify-erp", "de", "abc") == "https://site.test/de/newsletter/confirm?t=abc"
+    assert mauxy_main.newsletter_confirm_link("ludo", "de", "abc").endswith("/api/confirm?token=abc")
+
+
+def test_t_lm_005_guide_mail_html_doi_plain(client, outbox, odoo, monkeypatch):
+    monkeypatch.setitem(mauxy_main.LEAD_MAGNETS["ebics-leitfaden"], "url", URL)
+    import brand
+    branded = brand.get("simplify-erp")
+    real_get = brand.get
+    monkeypatch.setattr(brand, "get", lambda site: branded if site == "simplify-web" else real_get(site))
+    _subscribe(client, email="lm5@example.com")
+    (doi,) = [m for m in outbox if m["to"] == "lm5@example.com"]
+    assert not doi.get("html")  # DOI stays plain text
+    link = re.search(r"(/api/confirm\?token=\S+)", doi["body"]).group(1)
+    click_confirm(client, link)
+    drain(client)
+    (g,) = [m for m in outbox if m["to"] == "lm5@example.com" and m["subject"] == "Ihr EBICS-Leitfaden für Odoo"]
+    assert g.get("html") and URL in g["html"] and "Leitfaden herunterladen (PDF)" in g["html"]

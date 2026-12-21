@@ -72,6 +72,7 @@ import mailer
 from vendor.selfcheck import mscalc
 from vendor.selfcheck import selfcheck as engine
 
+SELFCHECK_DOI_HTML = os.environ.get("SELFCHECK_DOI_HTML", "off") == "on"
 logger = logging.getLogger("mauxy.selfcheck")
 
 EVENT_PATH = "/api/selfcheck/event"
@@ -689,6 +690,10 @@ async def _submit_job(db: aiosqlite.Connection, payload: "SelfCheckRequest", cle
 
     subject, body, html_part, atts = doi_mail(site, payload.lang, payload.picks,
                                               f"{PUBLIC_BASE_URL}/api/selfcheck/confirm?token={token}")
+    # DOI mails stay plain text for every brand (Ashant 21.12.2026: fewer spam signals); the HTML twin is
+    # only sent with SELFCHECK_DOI_HTML=on (kept for the renderer tests)
+    if not SELFCHECK_DOI_HTML:
+        html_part, atts = None, []
     ok = await mailer.send(email, subject, body, html=html_part, attachments=atts, audience="doi", key=f"sc-doi-{sid}",
                            sender=brand.sender(site))
     if not ok:

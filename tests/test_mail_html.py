@@ -54,6 +54,12 @@ SIMPLIFY = "https://site.test"  # website_url of simplify-erp in the tests (conf
 IMPRINT = "https://simplify-erp.de/"  # seeded imprint_url (db-patches/0006)
 
 
+
+@pytest.fixture(autouse=True)
+def _doi_html_on(monkeypatch):
+    """These tests cover the HTML renderer of the DOI mail; production sends DOI mails as plain text."""
+    monkeypatch.setattr(selfcheck_api, "SELFCHECK_DOI_HTML", True)
+
 def png(width=4, height=2) -> bytes:
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
