@@ -65,6 +65,7 @@ import db_migrate  # schema patches live in db-patches/; this is the shared runn
 import jobs
 import lead_sync
 import leads_api
+import mail_html
 import mailer
 import unsubscribe_api
 import routing
@@ -600,6 +601,20 @@ NEWSLETTER_DOI = {
 }
 
 
+# DOI link on the brand's own website (Ashant 21.12.2026: landing URLs on the brand site, mauxy as the
+# bridge behind it): sites listed here serve /<lang>/newsletter/confirm?t=<token> and forward the token
+# server-side to POST /api/confirm (flywheel njs/confirm.js). Other sites keep the mauxy link.
+NEWSLETTER_CONFIRM_ON_SITE = {s.strip() for s in os.environ.get("NEWSLETTER_CONFIRM_ON_SITE", "").split(",") if s.strip()}
+
+
+def newsletter_confirm_link(site: Optional[str], locale: str, token: str) -> str:
+    base = brand.base_url(site, PUBLIC_WEBSITE_BASE_URL) if site in NEWSLETTER_CONFIRM_ON_SITE else ""
+    if base:
+        lang = locale if locale in ("de", "en") else "de"
+        return f"{base}/{lang}/newsletter/confirm?t={token}"
+    return f"{PUBLIC_BASE_URL}/api/confirm?token={token}"
+
+
 # Lead magnets (gate texts: legal/ebics_guide_gate_2026-12-20.md, variant B, Ashant 20.12.2026): the
 # source picks the DOI text; the guide link goes out only AFTER the click (audience "confirmed") and is
 # shown on the confirmed page. The consent text version is logged with the sign-up and the click (K7).
@@ -607,6 +622,7 @@ LEAD_MAGNETS = {
     "ebics-leitfaden": {
         "url": os.environ.get("EBICS_GUIDE_URL", "").strip(),
         "consent": "ebics-leitfaden-b-2026-12-20",
+        "button": {"de": "Leitfaden herunterladen (PDF)"},
         "guide": "ebics",
         "doi": {"de": (
             "Bitte bestätigen: Infomail und EBICS-Leitfaden",
@@ -621,7 +637,7 @@ LEAD_MAGNETS = {
         "mail": {"de": (
             "Ihr EBICS-Leitfaden für Odoo",
             "Guten Tag,\n\nvielen Dank für Ihre Bestätigung. Hier ist Ihr Leitfaden:\n\n"
-            "Leitfaden herunterladen (PDF): {url}\n\nDer Link bleibt gültig.\n\n"
+            "Leitfaden herunterladen (PDF):\n{url}\n\nDer Link bleibt gültig.\n\n"
             "Die Infomail können Sie jederzeit über den Abmeldelink in jeder Ausgabe abbestellen; den Leitfaden "
             "behalten Sie.\n"),
         },
@@ -642,10 +658,17 @@ async def _send_lead_magnet(request: Request, email: str, source: str, locale: s
         return
     lang = locale if locale in m["mail"] else "de"
     subject, body = m["mail"][lang]
-    body = brand.with_footer(body.format(url=m["url"]), site, lang)
+    core = body.format(url=m["url"])
+    body = brand.with_footer(core, site, lang)
+    # brand CI (Ashant 21.12.2026): HTML twin in the brand frame, the PDF link as a button; plain text stays
+    # the multipart alternative. Unbranded sites: plain text only.
+    html_part, atts = mail_html.letter(brand.get(site), lang, subject=subject,
+                                       paragraphs=[x for x in core.split("\n\n") if x],
+                                       footer_lines=(brand.footer(site, lang) or "").split("\n"),
+                                       link=m["url"], link_label=m.get("button", {}).get(lang))
     try:
-        ok = await mailer.send(email, subject, body, audience="confirmed", key=f"lm-{source}-{pid}",
-                               sender=brand.sender(site))
+        ok = await mailer.send(email, subject, body, html=html_part, attachments=atts, audience="confirmed",
+                               key=f"lm-{source}-{pid}", sender=brand.sender(site))
     except mailer.MailRejected as exc:
         ok = False
         logger.error("LEAD_MAGNET_REJECTED source=%s error=%s", source, str(exc)[:120])
@@ -825,7 +848,7 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
     magnet = lead_magnet(payload.source)
     subject, body = (magnet["doi"].get(payload.locale) or magnet["doi"]["de"]) if magnet else NEWSLETTER_DOI[payload.locale]
     body = brand.with_footer(body.format(
-        link=f"{PUBLIC_BASE_URL}/api/confirm?token={token}",
+        link=newsletter_confirm_link(site["site"], payload.locale, token),
         hours=CONFIRM_TOKEN_MAX_AGE // 3600, days=NEWSLETTER_PENDING_DAYS,
     ), site["site"], payload.locale)
     ok = await mailer.send(email, subject, body, audience="doi", key=f"nl-doi-{pid}", sender=brand.sender(site["site"]))
