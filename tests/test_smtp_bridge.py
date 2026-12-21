@@ -74,3 +74,12 @@ def test_t_sb_002_wrong_password_and_foreign_sender_refused(bridge_env, monkeypa
         _run(None, _msg(frm="x@evil.test"))
     with pytest.raises(smtplib.SMTPSenderRefused):
         _run(None, _msg(), login=None)
+
+
+def test_t_sb_003_attachment_url_get_and_head(client):
+    smtp_bridge._ATT["tok"] = (10**12, b"BEGIN:VCALENDAR", "text/calendar", "invite.ics")
+    assert client.head("/api/bridge/attachment/tok/invite.ics").status_code == 200
+    r = client.get("/api/bridge/attachment/tok/invite.ics")
+    assert r.status_code == 200 and r.content == b"BEGIN:VCALENDAR" and r.headers["content-type"].startswith("text/calendar")
+    assert client.get("/api/bridge/attachment/tok/other.ics").status_code == 404
+    assert client.get("/api/bridge/attachment/nope/invite.ics").status_code == 404
