@@ -996,7 +996,7 @@ async def confirm_page_get(request: Request, token: str = Query(..., min_length=
                                brand=brand.get(site))
 
 
-@app.get("/api/bridge/attachment/{token}/{name}")
+@app.api_route("/api/bridge/attachment/{token}/{name}", methods=["GET", "HEAD"])  # Mautic probes with HEAD
 async def bridge_attachment(token: str, name: str):
     """Attachment of an SMTP-bridge mail, fetched by Mautic once while sending (smtp_bridge.py). Unguessable
     token, lives SMTP_BRIDGE_ATTACHMENT_TTL seconds; 404 otherwise."""
