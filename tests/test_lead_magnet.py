@@ -62,4 +62,5 @@ def test_t_lm_005_guide_mail_html_doi_plain(client, outbox, odoo, monkeypatch):
     click_confirm(client, link)
     drain(client)
     (g,) = [m for m in outbox if m["to"] == "lm5@example.com" and m["subject"] == "Ihr EBICS-Leitfaden für Odoo"]
-    assert g.get("html") and URL in g["html"] and "Leitfaden herunterladen (PDF)" in g["html"]
+    assert g.get("html") and URL in g["html"] and g["html"].count("Leitfaden herunterladen (PDF)") == 1
+    assert "Leitfaden herunterladen (PDF):\n" + URL in g["body"]  # plain text unchanged

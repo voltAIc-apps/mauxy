@@ -663,7 +663,8 @@ async def _send_lead_magnet(request: Request, email: str, source: str, locale: s
     # brand CI (Ashant 21.12.2026): HTML twin in the brand frame, the PDF link as a button; plain text stays
     # the multipart alternative. Unbranded sites: plain text only.
     html_part, atts = mail_html.letter(brand.get(site), lang, subject=subject,
-                                       paragraphs=[x for x in core.split("\n\n") if x],
+                                       paragraphs=[x.replace(f"{label}:\n", "") if (label := m.get("button", {}).get(lang)) else x
+                                                   for x in core.split("\n\n") if x],
                                        footer_lines=(brand.footer(site, lang) or "").split("\n"),
                                        link=m["url"], link_label=m.get("button", {}).get(lang))
     try:
