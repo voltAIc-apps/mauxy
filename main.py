@@ -52,7 +52,7 @@ import aiosqlite
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationError, field_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -69,6 +69,7 @@ import leads_api
 import mail_html
 import mailer
 import mautic_mail
+import smtp_bridge
 import unsubscribe_api
 import routing
 import selfcheck_api
@@ -434,7 +435,10 @@ async def lifespan(app: FastAPI):
     await mailer.resume(jobs.spawn)  # mails that were queued when the process stopped
     auth_purger = asyncio.get_running_loop().create_task(auth_api.purger(db), name="auth_purger")
     pending_task = asyncio.get_running_loop().create_task(pending_purger(db), name="pending_purger")
+    bridge = await smtp_bridge.start(db)  # SMTP -> Mautic for Cal.com / slyy-web (Ashant 21.12.2026)
     yield
+    if bridge is not None:
+        bridge.close()
     auth_purger.cancel()
     pending_task.cancel()
     # finish pending DOI mails before the DB closes; retries sleeping in their backoff are
@@ -990,6 +994,16 @@ async def confirm_page_get(request: Request, token: str = Query(..., min_length=
     return confirm_page.render("newsletter", row["locale"], "/api/confirm", token,
                                [_nl_redirect(site, row["locale"], o) for o in ("confirmed", "error")],
                                brand=brand.get(site))
+
+
+@app.get("/api/bridge/attachment/{token}/{name}")
+async def bridge_attachment(token: str, name: str):
+    """Attachment of an SMTP-bridge mail, fetched by Mautic once while sending (smtp_bridge.py). Unguessable
+    token, lives SMTP_BRIDGE_ATTACHMENT_TTL seconds; 404 otherwise."""
+    a = smtp_bridge.attachment(token)
+    if a is None or a[2] != name:
+        return Response(status_code=404)
+    return Response(content=a[0], media_type=a[1], headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
 
 
 @app.post("/api/confirm")

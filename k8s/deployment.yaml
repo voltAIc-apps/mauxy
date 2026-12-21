@@ -46,6 +46,8 @@ spec:
           ports:
             - name: http
               containerPort: 8000
+            - name: smtp
+              containerPort: 2525
           envFrom:
             - secretRef:
                 name: mauxy-credentials
