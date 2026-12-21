@@ -61,7 +61,7 @@ def test_t_sb_001_html_with_ics_via_mautic(bridge_env, monkeypatch):
     _run(None, _msg())
     body = json.loads(send.calls[0].request.content)
     assert body["assetAttachments"] == [77] and 'data-mautic-disable-tracking=""' in body["tokens"]["mauxy_html"]
-    remote = json.loads(asset.calls[0].request.content)["remotePath"]
+    remote = json.loads(asset.calls[0].request.content)["file"]
     assert remote.startswith("https://mauxy.test/api/bridge/attachment/") and remote.endswith("/invite.ics")
     assert drop.called
 
