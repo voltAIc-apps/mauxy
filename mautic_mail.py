@@ -150,8 +150,14 @@ def _email_hash(addr: str) -> str:
 
 async def deliver(mime: bytes, audience: str, db=None) -> None:
     """Upsert contact + Mautic send. Raises MailTransient / MailPermanent (mailer classifies retries)."""
-    from mailer import MailPermanent, MailTransient
     email_id, tokens, rcpt = plan(mime, audience)
+    await send_prepared(email_id, tokens, rcpt, audience, db)
+
+
+async def send_prepared(email_id: int, tokens: dict, rcpt: str, audience: str, db=None,
+                        asset_ids: tuple = ()) -> None:
+    """Contact upsert + POST /api/emails/{id}/contact/{cid}/send (optional Mautic asset attachments)."""
+    from mailer import MailPermanent, MailTransient
     try:
         async with _client() as client:
             r = await client.post("/api/contacts/new", json={"email": rcpt, "tags": [tag()]})
@@ -160,7 +166,8 @@ async def deliver(mime: bytes, audience: str, db=None) -> None:
             created = r.status_code == 201
             if db is not None:
                 await _record(db, cid, rcpt, created, audience)
-            s = await client.post(f"/api/emails/{email_id}/contact/{cid}/send", json={"tokens": tokens})
+            payload = {"tokens": tokens, **({"assetAttachments": list(asset_ids)} if asset_ids else {})}
+            s = await client.post(f"/api/emails/{email_id}/contact/{cid}/send", json=payload)
             _raise_for(s, "send")
             body = s.json()
             if not body.get("success"):

@@ -14,3 +14,21 @@ spec:
       name: http
   selector:
     app.kubernetes.io/name: mauxy
+---
+# SMTP -> Mautic bridge (smtp_bridge.py): in-cluster only, for Cal.com (meetly) and slyy-web
+apiVersion: v1
+kind: Service
+metadata:
+  name: mauxy-smtp
+  namespace: ${DEPLOY_NAMESPACE}
+  labels:
+    app.kubernetes.io/name: mauxy
+spec:
+  type: ClusterIP
+  ports:
+    - port: 2525
+      targetPort: 2525
+      protocol: TCP
+      name: smtp
+  selector:
+    app.kubernetes.io/name: mauxy
