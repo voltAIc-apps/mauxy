@@ -301,15 +301,18 @@ def test_t_lead_044_newsletter_with_odoo_sink(client, outbox, odoo):
     (contact,) = odoo.db["mailing.contact"].values()
     assert contact["email"] == "nina@example.com"
     n = len(outbox)
-    client.post("/api/subscribe", json={**page, "email": "nina@example.com"})  # already subscribed: no mail
+    client.post("/api/subscribe", json={**page, "email": "nina@example.com"})  # already subscribed: a note
+    assert len(outbox) == n + 1 and outbox[-1]["subject"] == "Sie sind bereits angemeldet"
+    assert "token=" not in outbox[-1]["body"] and outbox[-1]["audience"] == "confirmed"
+    client.post("/api/subscribe", json={**page, "email": "nina@example.com"})  # note max 1 / 24 h
     odoo.add("mail.blacklist", email="bl@example.com")
     client.post("/api/subscribe", json={**page, "email": "bl@example.com"})  # blacklisted: no mail
-    assert len(outbox) == n
+    assert len(outbox) == n + 1
     assert client.post("/api/unsubscribe", json={"email": "nina@example.com"}).json() == {"status": "ok"}
     assert all(s["opt_out"] for s in odoo.db["mailing.subscription"].values())
     odoo.fail[("mail.blacklist", "search_read")] = ["http502"]
     client.post("/api/subscribe", json={**page, "email": "new@example.com"})  # Odoo down: uniform 200, no DOI
-    assert len(outbox) == n
+    assert len(outbox) == n + 1
 
 
 def test_t_lead_045_doi_mail_has_no_browser_text(client, outbox, odoo):

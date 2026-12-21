@@ -260,8 +260,11 @@ def test_t_br_051_neutral_page_branded_and_uniform(client, outbox, odoo, monkeyp
     tampered = token[:-2] + "zz"
     bodies = {client.get(f"/api/confirm?token={tampered}").content}
     assert click_confirm(client, f"/api/confirm?token={token}").status_code == 303
-    bodies.add(client.get(f"/api/confirm?token={token}").content)  # used
-    bodies.add(client.post("/api/confirm", data={"token": token}, headers=MAUXY_ORIGIN).content)  # used, POST
+    # used (Ashant 21.12.2026): no longer the neutral page but the website's confirm-error page with
+    # reason=already_used (neutral text, says nothing about the address)
+    for r in (client.get(f"/api/confirm?token={token}", follow_redirects=False),
+              client.post("/api/confirm", data={"token": token}, headers=MAUXY_ORIGIN, follow_redirects=False)):
+        assert r.status_code == 303 and r.headers["location"].endswith("/newsletter/confirm-error?reason=already_used")
     token2, _ = nl_subscribe(client, outbox, "nora@example.com")
     monkeypatch.setattr(mauxy_main, "CONFIRM_TOKEN_MAX_AGE", -1)
     bodies.add(client.get(f"/api/confirm?token={token2}").content)  # expired

@@ -8,7 +8,10 @@ send() is only ever awaited from background jobs (jobs.py / lead_sync outbox), n
 request path; queued rows survive a restart (resume()).
 
 MAIL_MODE:
-  smtp     (default) send via SMTP_* below
+  mautic   (prod since 21.12.2026, Ashant: "mails must be sent out ONLY via Mautic") last hop via the
+           Mautic API (mautic_mail.py): contact upsert + POST /api/emails/{id}/contact/{cid}/send.
+           Sender: MAIL_FROM / MAIL_REPLY_TO (SMTP_FROM / SMTP_REPLY_TO still read as fallback).
+  smtp     send via SMTP_* below
   console  dev only: print the mail INCLUDING the body to stdout -- never in prod
   memory   append to OUTBOX (tests)
 
@@ -128,8 +131,8 @@ def settings() -> dict:
         "port": int(_env("SMTP_PORT") or (465 if security == "ssl" else 587)),
         "user": _env("SMTP_USER"),
         "password": os.environ.get("SMTP_PASSWORD", ""),
-        "from": _env("SMTP_FROM"),
-        "reply_to": _env("SMTP_REPLY_TO"),
+        "from": _env("MAIL_FROM") or _env("SMTP_FROM"),
+        "reply_to": _env("MAIL_REPLY_TO") or _env("SMTP_REPLY_TO"),
         "timeout": float(_env("SMTP_TIMEOUT") or 30),
         "ca_file": _env("SMTP_CA_FILE") or None,
         "max_bytes": int(_env("MAIL_MAX_BYTES") or 10 * 1024 * 1024),
@@ -148,6 +151,8 @@ def configured() -> bool:
     s = settings()
     if s["mode"] in ("console", "memory"):
         return True
+    if s["mode"] == "mautic":
+        return bool(s["from"] and os.environ.get("MAUTIC_BASE_URL"))
     return s["mode"] == "smtp" and bool(s["host"] and s["from"]) and s["security"] in ("starttls", "ssl")
 
 
@@ -266,7 +271,8 @@ def build(to: str, subject: str, body: str, *, html: Optional[str] = None,
           attachments: Iterable[Attachment] = (), reply_to: Optional[str] = None,
           audience: Audience = "doi", key: Optional[str] = None,
           list_unsubscribe: Optional[str] = None,
-          sender: Optional[Sender] = None) -> tuple[EmailMessage, str, str]:
+          sender: Optional[Sender] = None,
+          template: Optional[tuple[str, dict]] = None) -> tuple[EmailMessage, str, str]:
     """Validated message -> (EmailMessage, envelope from, envelope to). Raises MailRejected."""
     s = settings()
     rcpt = normalize_address(to)
@@ -301,6 +307,11 @@ def build(to: str, subject: str, body: str, *, html: Optional[str] = None,
     msg["Date"] = email.utils.formatdate(localtime=False)
     msg["Message-ID"] = message_id(domain, key)
     msg["Auto-Submitted"] = "auto-generated"
+    if template and s["mode"] == "mautic":
+        import mautic_mail
+        if mautic_mail.has_template(template[0]):
+            for k, v in mautic_mail.template_headers(*template).items():
+                msg[k] = v
     rt = None
     for candidate in (reply_to, sender.reply_to if sender else None, s["reply_to"]):
         if candidate:
@@ -439,6 +450,9 @@ async def _transport(mime: bytes, envelope_from: str, rcpt: str, meta: dict) -> 
         OUTBOX.append(meta)
     elif mode == "console":
         print(f"MAIL_CONSOLE (dev, not sent) to={rcpt}\n{mime.decode('utf-8', 'replace')}\n---", flush=True)
+    elif mode == "mautic":
+        import mautic_mail
+        await mautic_mail.deliver(mime, meta.get("audience") or "confirmed", _db)
     elif mode == "smtp":
         await asyncio.to_thread(_deliver_smtp, mime, envelope_from, rcpt)
     else:
@@ -475,13 +489,14 @@ async def _attempts(mid: str, rh: str, mime: bytes, envelope_from: str, rcpt: st
 async def send(to: str, subject: str, body: str, reply_to: Optional[str] = None, *,
                html: Optional[str] = None, attachments: Iterable[Attachment] = (),
                audience: Audience = "doi", key: Optional[str] = None,
-               list_unsubscribe: Optional[str] = None, sender: Optional[Sender] = None) -> bool:
+               list_unsubscribe: Optional[str] = None, sender: Optional[Sender] = None,
+               template: Optional[tuple[str, dict]] = None) -> bool:
     """Send one mail (see module doc). Await it from a background job only. True = sent (or sent
     before under the same key), False = refused / failed. Never raises, never logs content."""
     try:
         msg, envelope_from, rcpt = build(to, subject, body, html=html, attachments=attachments,
                                          reply_to=reply_to, audience=audience, key=key,
-                                         list_unsubscribe=list_unsubscribe, sender=sender)
+                                         list_unsubscribe=list_unsubscribe, sender=sender, template=template)
     except MailRejected as exc:
         logger.error("MAIL_REFUSED reason=%s", exc)
         return False
@@ -492,7 +507,7 @@ async def send(to: str, subject: str, body: str, reply_to: Optional[str] = None,
     atts = list(attachments)
     meta = {"to": rcpt, "subject": msg["Subject"], "body": body, "reply_to": msg["Reply-To"], "html": html,
             "attachments": [(clean_filename(a.filename), a.mime_type, a.inline_cid) for a in atts],
-            "audience": audience, "message_id": mid, "mime": None}
+            "audience": audience, "message_id": mid, "mime": None, "template": template}
     mime = msg.as_bytes()
     meta["mime"] = mime
 
@@ -532,7 +547,7 @@ async def resume(spawn) -> int:
     """lifespan: re-deliver mails that were queued when the process stopped. `spawn(coro, name)`."""
     if _db is None:
         return 0
-    async with _db.execute("SELECT message_id, recipient_hash, mime, attempts FROM mail_outbox "
+    async with _db.execute("SELECT message_id, recipient_hash, mime, attempts, audience FROM mail_outbox "
                            "WHERE state = 'queued' AND mime IS NOT NULL") as cur:
         rows = [dict(r) for r in await cur.fetchall()]
     for r in rows:
@@ -547,7 +562,7 @@ async def resume(spawn) -> int:
             await _update(r["message_id"], state="failed", mime=None, last_error="resume: invalid", done_at=_iso(_now()))
             continue
         meta = {"to": rcpt, "subject": str(parsed["Subject"]), "body": None, "message_id": r["message_id"],
-                "resumed": True, "mime": mime}
+                "resumed": True, "mime": mime, "audience": r["audience"]}
         spawn(_attempts(r["message_id"], r["recipient_hash"], mime, envelope_from, rcpt, meta, r["attempts"]),
               name="mail_resume")
     return len(rows)

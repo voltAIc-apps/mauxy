@@ -13,7 +13,7 @@ import httpx
 import respx
 
 import main as mauxy_main
-from tests.conftest import click_confirm, is_neutral
+from tests.conftest import click_confirm, is_neutral, is_used
 
 CONTACTS_URL = re.compile(r"https://mautic\.test/api/contacts(\?.*)?$")
 NEW_URL = "https://mautic.test/api/contacts/new"
@@ -50,7 +50,7 @@ def test_t_sec_011_token_is_single_use(respx_mock, client, outbox):
     create = respx_mock.post(NEW_URL).mock(return_value=httpx.Response(201, json={"contact": {"id": 7}}))
     assert confirm(client, token).headers["location"] == OK
     second = confirm(client, token)
-    assert is_neutral(second)
+    assert is_used(second)
     assert create.call_count == 1  # replay changed nothing
 
 
@@ -73,7 +73,7 @@ def test_t_sec_013_dnc_at_confirmation_is_refused_and_burnt(respx_mock, client, 
     edit = respx_mock.patch(re.compile(r".*/contacts/5/edit$")).mock(return_value=httpx.Response(200, json={"contact": {"id": 5}}))
     assert confirm(client, token).headers["location"] == ERR + "?reason=unavailable"
     assert not edit.called
-    assert is_neutral(confirm(client, token))  # burnt
+    assert is_used(confirm(client, token))  # burnt
 
 
 @respx.mock(assert_all_called=False)

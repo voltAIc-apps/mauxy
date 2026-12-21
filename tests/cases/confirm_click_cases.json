@@ -9,7 +9,7 @@
     {"id": "T-SEC-022", "name": "human click: GET page, POST form -> 303 confirmed, side effects once", "flows": ["newsletter", "lead", "selfcheck"],
      "steps": [{"method": "GET", "expect": "page"}, {"method": "POST", "expect": "ok"}], "expect_writes": "once", "then_click_works": false},
     {"id": "T-SEC-023", "name": "replay: second POST and later GET -> neutral, nothing twice", "flows": ["newsletter", "lead", "selfcheck"],
-     "steps": [{"method": "POST", "expect": "ok"}, {"method": "POST", "expect": "neutral"}, {"method": "GET", "expect": "neutral"}], "expect_writes": "once", "then_click_works": false},
+     "steps": [{"method": "POST", "expect": "ok"}, {"method": "POST", "expect": "used"}, {"method": "GET", "expect": "used"}], "expect_writes": "once", "then_click_works": false},
     {"id": "T-SEC-024", "name": "CSRF: POST from a foreign Origin -> 403, token untouched", "flows": ["newsletter", "lead", "selfcheck"],
      "steps": [{"method": "POST", "origin": "foreign", "expect": "neutral403"}], "expect_writes": "none", "then_click_works": true},
     {"id": "T-SEC-025", "name": "CSRF: Origin null (sandboxed frame / data URL) -> 403", "flows": ["newsletter", "lead", "selfcheck"],

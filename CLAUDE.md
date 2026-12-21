@@ -112,7 +112,11 @@ The schema is **not** created at runtime. It is owned by integer-numbered SQL pa
 | `PUBLIC_BASE_URL` | Public URL of mauxy (prod canonical `https://mauxy.engage.wapsol.de`); base of every DOI confirm link and the LinkedIn redirect URI |
 | `PUBLIC_WEBSITE_BASE_URL` | Public URL of the website; confirm endpoint redirects here |
 | `NEWSLETTER_PENDING_DAYS`, `MAX_PENDING_PER_EMAIL` | Pending retention (7) / DOI mails per address and 24 h (3) |
-| `MAIL_MODE` | `smtp` (default) / `console` (dev only, prints bodies) / `memory` (tests) |
+| `MAIL_MODE` | `mautic` (prod since 21.12.2026: every mail via the Mautic API, `mautic_mail.py`) / `smtp` / `console` (dev only, prints bodies) / `memory` (tests) |
+| `MAIL_FROM`, `MAIL_REPLY_TO` | default sender / reply-to (fallback `SMTP_FROM` / `SMTP_REPLY_TO`) |
+| `MAUTIC_MAIL_EMAILS` | JSON `{key: Mautic email id}`: named `<site>:doi_ebics_de`, `<site>:doi_newsletter_<lang>`, `<site>:guide_ebics_de`, `<site>:already_<lang>`; generic `text:<from>` / `html:<from>` (tokens `{mauxy_subject}`, `{mauxy_text}`, `{mauxy_html}`) |
+| `MAIL_LOGO_URLS`, `MAUTIC_MAIL_TAG` | JSON `{from address: hosted logo PNG}` for HTML mails via Mautic; tag on contacts mauxy creates (`mauxy-transactional`) |
+| `ALREADY_SUBSCRIBED_MAX_PER_DAY` | "already subscribed" notes per address and 24 h (1) |
 | `SMTP_HOST`, `SMTP_SECURITY`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_REPLY_TO`, `SMTP_TIMEOUT` | mailcow `mail.mc1.simplify-erp.de`; `starttls` 587 (default) or `ssl` 465; TLS mandatory, verified, fail closed |
 | `SMTP_CA_FILE` | extra trust anchor for local mock servers / tests only |
 | `MAIL_MAX_BYTES`, `MAIL_ATTACHMENT_TYPES`, `MAIL_RECIPIENT_HOURLY_LIMIT`, `MAIL_INTERNAL_RECIPIENTS`, `MAIL_MAX_ATTEMPTS`, `MAIL_BACKOFF_SECONDS`, `MAIL_RETENTION_DAYS` | mail policy: 10 MiB, pdf/png/jpeg/webp, 10 per recipient and hour, retries 4 / 30 s, outbox 7 d |

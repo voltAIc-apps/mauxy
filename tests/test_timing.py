@@ -63,7 +63,7 @@ def test_t_sec_017a_subscribe_identical_and_not_waiting(respx_mock, client, outb
     _same(new, known)
     assert t_new < SLOW / 2 and t_known < SLOW / 2  # nobody waits for Mautic or the mailer
     client.portal.call(jobs.drain)
-    assert [m["to"] for m in outbox] == ["alice@example.com"]  # the mail still went out
+    assert sorted(m["to"] for m in outbox) == ["alice@example.com", "bob@example.com"]  # DOI + already-note (21.12.)
 
 
 @respx.mock(assert_all_called=False)
