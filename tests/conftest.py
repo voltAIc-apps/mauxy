@@ -239,6 +239,12 @@ def is_neutral(resp, status: int = 200) -> bool:
     return resp.status_code == status and NEUTRAL_MARK in resp.text and "mx-form" not in resp.text
 
 
+def is_used(resp) -> bool:
+    """A newsletter DOI link that was already used (Ashant 21.12.2026): 303 to the website's
+    confirm-error page with reason=already_used (neutral text, nothing about the address)."""
+    return resp.status_code == 303 and resp.headers.get("location", "").endswith("confirm-error?reason=already_used")
+
+
 def drain(client):
     """Run every pending job (DOI mails, lead_sync deliveries incl. retries)."""
     client.portal.call(jobs.drain)

@@ -42,6 +42,7 @@ import logging
 import os
 import random
 import secrets
+from urllib.parse import urlsplit
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -67,6 +68,7 @@ import lead_sync
 import leads_api
 import mail_html
 import mailer
+import mautic_mail
 import unsubscribe_api
 import routing
 import selfcheck_api
@@ -382,6 +384,10 @@ async def pending_purger(db: aiosqlite.Connection) -> None:
             n = await purge_newsletter_pending(db)
             if n:
                 logger.info("NEWSLETTER_PENDING_PURGED rows=%d", n)
+            if mailer.settings()["mode"] == "mautic":
+                m = await mautic_mail.purge_unconfirmed(db, NEWSLETTER_PENDING_DAYS)
+                if m:
+                    logger.info("MAUTIC_UNCONFIRMED_CONTACTS_PURGED rows=%d", m)
         except Exception as exc:  # never kill the loop; next run retries
             logger.error("NEWSLETTER_PENDING_PURGE_ERROR error=%s", exc.__class__.__name__)
 
@@ -669,7 +675,8 @@ async def _send_lead_magnet(request: Request, email: str, source: str, locale: s
                                        link=m["url"], link_label=m.get("button", {}).get(lang))
     try:
         ok = await mailer.send(email, subject, body, html=html_part, attachments=atts, audience="confirmed",
-                               key=f"lm-{source}-{pid}", sender=brand.sender(site))
+                               key=f"lm-{source}-{pid}", sender=brand.sender(site),
+                               template=(f"{site}:guide_{m['guide']}_{lang}", {"guide_url": m["url"]}))
     except mailer.MailRejected as exc:
         ok = False
         logger.error("LEAD_MAGNET_REJECTED source=%s error=%s", source, str(exc)[:120])
@@ -811,7 +818,9 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
         await log_action(request, email, "sink_error", error_detail=str(exc)[:200], **log)
         return
     if state == "subscribed":
-        await log_action(request, email, "subscribe_already_confirmed", **log)
+        # Ashant 21.12.2026: a confirmed address that signs up again gets a short note (+ the guide link on
+        # a lead-magnet gate) instead of nothing; the page stays the same success box (no enumeration).
+        await _send_already_subscribed(request, db, email, payload, site, log)
         return
     if state == "blocked":
         await log_action(request, email, "subscribe_dnc_skip", **log)
@@ -849,10 +858,12 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
     magnet = lead_magnet(payload.source)
     subject, body = (magnet["doi"].get(payload.locale) or magnet["doi"]["de"]) if magnet else NEWSLETTER_DOI[payload.locale]
     body = brand.with_footer(body.format(
-        link=newsletter_confirm_link(site["site"], payload.locale, token),
+        link=(link := newsletter_confirm_link(site["site"], payload.locale, token)),
         hours=CONFIRM_TOKEN_MAX_AGE // 3600, days=NEWSLETTER_PENDING_DAYS,
     ), site["site"], payload.locale)
-    ok = await mailer.send(email, subject, body, audience="doi", key=f"nl-doi-{pid}", sender=brand.sender(site["site"]))
+    tpl = f"{site['site']}:doi_{magnet['guide'] if magnet else 'newsletter'}_{payload.locale}"
+    ok = await mailer.send(email, subject, body, audience="doi", key=f"nl-doi-{pid}", sender=brand.sender(site["site"]),
+                           template=(tpl, {"confirm_url": link}))
     if not ok:
         await db.execute("DELETE FROM newsletter_pending WHERE id = ?", (pid,))
         await db.commit()
@@ -860,6 +871,46 @@ async def _subscribe_job(request: Request, payload: SubscribeRequest, email: str
         return
     await log_action(request, email, "subscribe_ok",
                      error_detail=f"consent={magnet['consent']}" if magnet else None, **log)
+
+
+ALREADY_SUBSCRIBED = {
+    "de": ("Sie sind bereits angemeldet",
+           "Guten Tag,\n\nSie haben sich auf {site} erneut angemeldet. Ihre Adresse ist bereits bestätigt; Sie müssen "
+           "nichts weiter tun.\n\n{guide_block}Haben Sie das nicht selbst angefordert, ignorieren Sie diese E-Mail.\n"),
+    "en": ("You are already subscribed",
+           "Hello,\n\nyou signed up again on {site}. Your address is already confirmed; there is nothing else to "
+           "do.\n\n{guide_block}If you did not request this, simply ignore this e-mail.\n"),
+}
+ALREADY_GUIDE_BLOCK = {"ebics-leitfaden": {"de": "Hier ist der Link zum EBICS-Leitfaden für Odoo (PDF):\n{url}\n\n"}}
+ALREADY_NEWSLETTER_BLOCK = {
+    "de": "Die Infomail erhalten Sie weiterhin. Abbestellen können Sie sie jederzeit über den Abmeldelink in jeder "
+          "Ausgabe.\n\n",
+    "en": "You will keep receiving the newsletter. You can unsubscribe at any time via the link in every issue.\n\n",
+}
+ALREADY_MAX_PER_DAY = int(os.environ.get("ALREADY_SUBSCRIBED_MAX_PER_DAY", "1"))
+
+
+async def _send_already_subscribed(request: Request, db: aiosqlite.Connection, email: str, payload, site: dict,
+                                   log: dict) -> None:
+    """Plain-text note to a confirmed address that signed up again (max ALREADY_MAX_PER_DAY / 24 h)."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec="seconds")
+    async with db.execute("SELECT COUNT(*) FROM action_log WHERE email = ? AND result = 'subscribe_already_mailed' "
+                          "AND ts >= ?", (email, since)) as cur:
+        if (await cur.fetchone())[0] >= ALREADY_MAX_PER_DAY:
+            await log_action(request, email, "subscribe_already_confirmed", error_detail="note_throttled", **log)
+            return
+    lang = payload.locale if payload.locale in ALREADY_SUBSCRIBED else "de"
+    magnet = lead_magnet(payload.source)
+    block = ALREADY_GUIDE_BLOCK.get(payload.source or "", {}).get(lang) if magnet else None
+    guide_block = block.format(url=magnet["url"]) if block else ALREADY_NEWSLETTER_BLOCK[lang]
+    host = urlsplit(brand.base_url(site["site"], PUBLIC_WEBSITE_BASE_URL) or "").hostname or "unserer Website"
+    subject, body = ALREADY_SUBSCRIBED[lang]
+    body = brand.with_footer(body.format(site=host, guide_block=guide_block), site["site"], lang)
+    ok = await mailer.send(email, subject, body, audience="confirmed", key=f"nl-already-{secrets.token_hex(8)}",
+                           sender=brand.sender(site["site"]),
+                           template=(f"{site['site']}:already_{lang}", {"guide_block": guide_block}))
+    await log_action(request, email, "subscribe_already_mailed" if ok else "subscribe_already_confirmed",
+                     error_detail=None if ok else "note_mail_failed", **log)
 
 
 async def _pending_for_token(db: aiosqlite.Connection, token: Optional[str]) -> tuple[Optional[aiosqlite.Row], str]:
@@ -879,9 +930,26 @@ async def _pending_for_token(db: aiosqlite.Connection, token: Optional[str]) -> 
         async with db.execute("SELECT * FROM newsletter_pending WHERE id = ?", (pid,)) as cur:
             row = await cur.fetchone()
     # Legacy tokens ({email, locale}) and replays both end here: no pending row / hash burnt.
-    if row is None or row["used_at"] or not tokens_equal(row["token_hash"], token):
+    if row is not None and row["used_at"]:
+        return None, "confirm_used"  # valid signature, the click already happened (Ashant 21.12.2026)
+    if row is None or not tokens_equal(row["token_hash"], token):
         return None, "confirm_invalid"
     return row, ""
+
+
+async def _used_redirect(db: aiosqlite.Connection, token: Optional[str]) -> Optional[RedirectResponse]:
+    """A link that was already used: 303 to the confirm-error page with reason=already_used (neutral text:
+    "link already used; if you confirmed with it, nothing else to do"). Says nothing about the address."""
+    try:
+        pid = _token_signer.loads(token, max_age=CONFIRM_TOKEN_MAX_AGE).get("p")
+    except Exception:
+        return None
+    async with db.execute("SELECT site, locale FROM newsletter_pending WHERE id = ? AND used_at IS NOT NULL",
+                          (pid,)) as cur:
+        r = await cur.fetchone()
+    if r is None:
+        return None
+    return RedirectResponse(_nl_redirect(r["site"], r["locale"], "error", reason="already_used"), status_code=303)
 
 
 def _confirm_misconfigured() -> bool:
@@ -905,6 +973,8 @@ async def confirm_page_get(request: Request, token: str = Query(..., min_length=
     row, reason = await _pending_for_token(request.app.state.db, token)
     if row is None:
         logger.info("CONFIRM_PAGE_INVALID reason=%s", reason)
+        if reason == "confirm_used" and (used := await _used_redirect(request.app.state.db, token)):
+            return used
         return confirm_page.neutral(brand=brand.get(confirm_page.token_site(_token_signer, token)))
     site = row["site"]
     return confirm_page.render("newsletter", row["locale"], "/api/confirm", token,
@@ -940,6 +1010,8 @@ async def confirm(request: Request):
     if row is None:
         await log_action(request, "", reason, error_detail="not_pending_or_used" if token else "no_token",
                          action="confirm")
+        if reason == "confirm_used" and (used := await _used_redirect(db, token)):
+            return used
         return confirm_page.neutral(brand=brand.get(confirm_page.token_site(_token_signer, token)))
 
     pid, email, locale = row["id"], row["email"], row["locale"]

@@ -30,7 +30,7 @@ import confirm_page
 import leads_api
 import main as mauxy_main
 import selfcheck_api
-from tests.conftest import MAUXY_ORIGIN, WEB_KEY, click_confirm, confirm_form, drain, is_neutral
+from tests.conftest import MAUXY_ORIGIN, WEB_KEY, click_confirm, confirm_form, drain, is_neutral, is_used
 
 HERE = Path(__file__).parent
 CASES = json.loads((HERE / "cases" / "confirm_click_cases.json").read_text(encoding="utf-8"))
@@ -110,6 +110,11 @@ def check(resp, expect, flow, lang):
         assert confirm_form(resp)[0] == PATH[flow]
     elif expect == "neutral":
         assert is_neutral(resp), (resp.status_code, resp.text[:300])
+    elif expect == "used":  # newsletter only (Ashant 21.12.2026); lead / selfcheck stay neutral
+        if flow == "newsletter":
+            assert is_used(resp), (resp.status_code, resp.headers)
+        else:
+            assert is_neutral(resp), (resp.status_code, resp.text[:300])
     elif expect == "neutral403":
         assert is_neutral(resp, 403), (resp.status_code, resp.text[:300])
     elif expect == "ok":
@@ -208,7 +213,11 @@ def test_t_sec_037_neutral_page_uniform(client, outbox, odoo, monkeypatch):
                 assert is_neutral(resp)
                 bodies.add(resp.content)
         assert click_confirm(client, f"{PATH[f]}?token={tokens[f]}").status_code == 303
-        for resp in (client.get(f"{PATH[f]}?token={tokens[f]}"), post(client, f, tokens[f])):  # used
+        for resp in (client.get(f"{PATH[f]}?token={tokens[f]}", follow_redirects=False),
+                     post(client, f, tokens[f])):  # used
+            if f == "newsletter":
+                assert is_used(resp)  # Ashant 21.12.2026: own neutral "already used" page on the website
+                continue
             assert is_neutral(resp)
             bodies.add(resp.content)
     # expired (fresh submissions, max_age forced below zero in every module)

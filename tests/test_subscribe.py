@@ -72,7 +72,8 @@ def test_t_sec_003_already_confirmed_is_indistinguishable(respx_mock, client, ou
         200, json=contact(42, "alice@example.com", tags=["newsletter_confirmed"])))
     resp = client.post("/api/subscribe", json=payload())
     assert resp.status_code == 200 and resp.json() == PENDING  # fix 1
-    assert outbox == []
+    # Ashant 21.12.2026: a short note (no link to confirm, no DOI); the response stays identical
+    assert [m["subject"] for m in outbox] == ["You are already subscribed"] and "token=" not in outbox[0]["body"]
 
 
 @respx.mock
