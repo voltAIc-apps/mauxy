@@ -5,6 +5,7 @@ service of simplify-erp.de for newsletter, Migration Radar, Selbst-Check and eve
   newsletter   GET /api/challenge, POST /api/subscribe, GET+POST /api/confirm,
                POST /api/unsubscribe                                        (this file)
   unsubscribe bridge  POST /v1/unsubscribe (server-to-server, signed per site) (unsubscribe_api.py)
+  monitor alerts      POST /api/alert/kuma (Uptime Kuma webhook, own token -> Mautic admin mail) (kuma_alert.py)
   admin        /api/actions, /api/admin/sites|quiz|mautic-instance          (this file)
   self-check   /api/selfcheck*                                              (selfcheck_api.py, SPEC-020)
   CTA leads    /api/lead*                                                   (leads_api.py, SPEC-021)
@@ -64,6 +65,7 @@ import brand
 import confirm_page
 import db_migrate  # schema patches live in db-patches/; this is the shared runner
 import jobs
+import kuma_alert
 import lead_sync
 import leads_api
 import mail_html
@@ -436,7 +438,9 @@ async def lifespan(app: FastAPI):
     auth_purger = asyncio.get_running_loop().create_task(auth_api.purger(db), name="auth_purger")
     pending_task = asyncio.get_running_loop().create_task(pending_purger(db), name="pending_purger")
     bridge = await smtp_bridge.start(db)  # SMTP -> Mautic for Cal.com / slyy-web (Ashant 21.12.2026)
+    kuma_task = asyncio.get_running_loop().create_task(kuma_alert.worker(db), name="kuma_alert")
     yield
+    kuma_task.cancel()
     if bridge is not None:
         bridge.close()
     auth_purger.cancel()
@@ -1425,6 +1429,8 @@ app.include_router(leads_api.build_router(limiter=limiter, admin_ok=admin_ok))
 app.include_router(auth_api.build_router(limiter=limiter))
 # Unsubscribe bridge site -> Mautic: POST /v1/unsubscribe, signed server-to-server calls (unsubscribe_api.py)
 app.include_router(unsubscribe_api.build_router(admin_ok=admin_ok, log_action=log_action))
+# Monitor alerts Kuma -> Mautic admin mail: POST /api/alert/kuma, own token (kuma_alert.py, 23.12.2026)
+app.include_router(kuma_alert.build_router(admin_key=lambda: ADMIN_API_KEY))
 
 
 class _NoEventAccessLog(logging.Filter):
