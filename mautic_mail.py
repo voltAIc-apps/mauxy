@@ -155,12 +155,13 @@ async def deliver(mime: bytes, audience: str, db=None) -> None:
 
 
 async def send_prepared(email_id: int, tokens: dict, rcpt: str, audience: str, db=None,
-                        asset_ids: tuple = ()) -> None:
-    """Contact upsert + POST /api/emails/{id}/contact/{cid}/send (optional Mautic asset attachments)."""
+                        asset_ids: tuple = (), tags: Optional[list] = None) -> int:
+    """Contact upsert + POST /api/emails/{id}/contact/{cid}/send (optional Mautic asset attachments).
+    tags: contact tags (default [MAUTIC_MAIL_TAG]). Returns the Mautic contact id."""
     from mailer import MailPermanent, MailTransient
     try:
         async with _client() as client:
-            r = await client.post("/api/contacts/new", json={"email": rcpt, "tags": [tag()]})
+            r = await client.post("/api/contacts/new", json={"email": rcpt, "tags": list(tags or [tag()])})
             _raise_for(r, "contact")
             cid = int(r.json()["contact"]["id"])
             created = r.status_code == 201
@@ -177,6 +178,7 @@ async def send_prepared(email_id: int, tokens: dict, rcpt: str, audience: str, d
     except (KeyError, ValueError, TypeError):
         raise MailPermanent("mautic response invalid") from None
     logger.info("MAUTIC_MAIL_SENT email_id=%s contact=%s created=%s", email_id, cid, int(created))
+    return cid
 
 
 async def _record(db, cid: int, rcpt: str, created: bool, audience: str) -> None:
