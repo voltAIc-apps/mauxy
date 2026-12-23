@@ -169,6 +169,10 @@ that DNS for `DEPLOY_DOMAIN` points at the ingress.
 | `S2S_MAX_SKEW_SECONDS` / `S2S_RATE_PER_MINUTE` | Replay window of the signed timestamp / per-site limit | `300` / `120` |
 | `MAUTIC_OPTOUT_SECRET` / `MAUTIC_OPTOUT_FIELD` | HMAC secret of the mail tokens / Mautic contact field holding them | *(tokens off)* / `mauxy_optout_token` |
 | `MAUTIC_OPTOUT_ODOO` | Odoo relay of an unsubscribe: `off` or `blacklist` (mail.blacklist for an existing partner / lead only) | `off` |
+| `KUMA_ALERT_TOKEN` | Bearer token of `POST /api/alert/kuma` (Uptime Kuma webhook, `kuma_alert.py`), >= 32 chars; only in the secret and in Kuma | *(endpoint off, 403)* |
+| `KUMA_ALERT_RECIPIENTS` / `KUMA_ALERT_TEST_RECIPIENTS` | Comma list of alert recipients (Mautic contacts tagged `KUMA_ALERT_TAG`) / recipients of the admin override (`X-Mauxy-Admin`) | *(none)* |
+| `KUMA_ALERT_EMAIL_ID` / `KUMA_ALERT_TAG` / `KUMA_ALERT_SOURCE` / `KUMA_DASHBOARD_URL` | Mautic admin email / contact tag / expected `source` / dashboard link base | `35` / `internal-admin` / `uptime.re-cloud.io` / `https://uptime.re-cloud.io/dashboard` |
+| `KUMA_DEDUPE_SECONDS` / `KUMA_MONITOR_HOURLY` / `KUMA_GLOBAL_MAX` / `KUMA_GLOBAL_WINDOW` / `KUMA_WORKER_SECONDS` | Same (monitor, status) muted for / mails per monitor and hour before "flapping" / mails per window before digest / window / digest + prune interval | `1800` / `4` / `12` / `600` / `30` |
 | `MAUTIC_VERSION` | Target Mautic version (manual); seeds the `mautic_instance` row, shown in `/health/detail` | *(unknown if unset)* |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins | *(required)* |
 | `RATE_LIMIT` | slowapi rate-limit for unsubscribe | `5/minute` |
